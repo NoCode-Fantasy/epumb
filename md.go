@@ -110,6 +110,13 @@ func escapeText(s string) string {
 	return b.String()
 }
 
+// writeAll parçaları önce birleştirmeden sırayla yazar.
+func writeAll(b *strings.Builder, parts ...string) {
+	for _, p := range parts {
+		b.WriteString(p)
+	}
+}
+
 func inlineMD(rs []Run) string {
 	var b strings.Builder
 	for _, r := range rs {
@@ -137,10 +144,16 @@ func inlineMD(rs []Run) string {
 					open, close = open+m.o, m.c+close
 				}
 			}
-			b.WriteString(lead);b.WriteString(open);b.WriteString(escapeText(core));b.WriteString(close);b.WriteString(trail)
+			writeAll(&b, lead, open, escapeText(core), close, trail)
 		}
 	}
-	return b.String()
+	// Satır kırmadan sonraki satır da blok başlangıcı gibi görünmemeli
+	// (diğer Markdown görüntüleyiciler için).
+	lines := strings.Split(b.String(), "\n")
+	for i := 1; i < len(lines); i++ {
+		lines[i] = guard(lines[i])
+	}
+	return strings.Join(lines, "\n")
 }
 
 var blockStartRe = regexp.MustCompile(`^(#|- |:::|\||---|!\[|\[\^)`)
@@ -171,11 +184,17 @@ func writeBlocks(b *strings.Builder, blocks []Block) {
 		}
 		switch bl.Kind {
 		case "h":
-			fmt.Fprintf(b, "%s %s\n\n", strings.Repeat("#", bl.Level), escapeText(plain(bl.Runs)))
+			var notes []Run
+			for _, r := range bl.Runs {
+				if r.Note != "" {
+					notes = append(notes, r)
+				}
+			}
+			fmt.Fprintf(b, "%s %s%s\n\n", strings.Repeat("#", bl.Level), escapeText(plain(bl.Runs)), inlineMD(notes))
 		case "p":
-			b.WriteString(guard(inlineMD(bl.Runs)) + "\n\n")
+			writeAll(b, guard(inlineMD(bl.Runs)), "\n\n")
 		case "li":
-			b.WriteString("- " + inlineMD(bl.Runs) + "\n")
+			writeAll(b, "- ", inlineMD(bl.Runs), "\n")
 		case "break":
 			b.WriteString("* * *\n\n")
 		case "page":
@@ -184,7 +203,7 @@ func writeBlocks(b *strings.Builder, blocks []Block) {
 			fmt.Fprintf(b, "![](%s)\n\n", bl.Src)
 		case "table":
 			for _, row := range bl.Rows {
-				b.WriteString("| " + strings.Join(row, " | ") + " |\n")
+				writeAll(b, "| ", strings.Join(row, " | "), " |\n")
 			}
 			b.WriteByte('\n')
 		}
@@ -281,6 +300,9 @@ type Doc struct {
 	Warn   []string
 }
 
+// hardBreak: satır tek sayıda \ ile bitiyorsa satır kırmadır.
+func hardBreak(s string) bool { return (len(s)-len(strings.TrimRight(s, `\`)))%2 == 1 }
+
 func parseMD(src string) Doc {
 	d := Doc{Meta: map[string]string{}, Notes: map[string][]Run{}}
 	lines := strings.Split(strings.ReplaceAll(strings.TrimPrefix(src, "\ufeff"), "\r\n", "\n"), "\n")
@@ -293,7 +315,7 @@ func parseMD(src string) Doc {
 		}
 		i++
 	}
-	var wraps []string
+	var stack []string
 	var para []string
 	paraLine := 0
 	kind := "p"
@@ -305,10 +327,10 @@ func parseMD(src string) Doc {
 		return normalize(rs)
 	}
 	wrap := func() string {
-		if len(wraps) == 0 {
+		if len(stack) == 0 {
 			return ""
 		}
-		return wraps[len(wraps)-1]
+		return stack[len(stack)-1]
 	}
 	flush := func() {
 		if len(para) == 0 {
@@ -318,10 +340,10 @@ func parseMD(src string) Doc {
 		for n, l := range para {
 			if n > 0 {
 				prev := para[n-1]
-				if (len(prev)-len(strings.TrimRight(prev, `\`)))%2 == 1 {
+				if hardBreak(prev) {
 					t := strings.TrimSuffix(s.String(), `\`)
 					s.Reset()
-					s.WriteString(t + "\n")
+					writeAll(&s, t, "\n")
 				} else {
 					s.WriteByte(' ')
 				}
@@ -341,12 +363,14 @@ func parseMD(src string) Doc {
 		switch {
 		case l == "":
 			flush()
+		case len(para) > 0 && hardBreak(para[len(para)-1]):
+			para = append(para, l)
 		case strings.HasPrefix(l, ":::"):
 			flush()
 			if name := strings.TrimSpace(l[3:]); name != "" {
-				wraps = append(wraps, name)
-			} else if len(wraps) > 0 {
-				wraps = wraps[:len(wraps)-1]
+				stack = append(stack, name)
+			} else if len(stack) > 0 {
+				stack = stack[:len(stack)-1]
 			} else {
 				d.Warn = append(d.Warn, fmt.Sprintf("satır %d: fazladan :::", i+1))
 			}
@@ -392,8 +416,8 @@ func parseMD(src string) Doc {
 		}
 	}
 	flush()
-	if len(wraps) > 0 {
-		d.Warn = append(d.Warn, "kapatılmamış ::: bloğu: "+strings.Join(wraps, ", "))
+	if len(stack) > 0 {
+		d.Warn = append(d.Warn, "kapatılmamış ::: bloğu: "+strings.Join(stack, ", "))
 	}
 	return d
 }

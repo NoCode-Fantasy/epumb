@@ -12,13 +12,15 @@ import (
 )
 
 type Book struct {
-	Files  map[string]*zip.File
-	Meta   map[string]string
-	Spine  []string
-	CSS    []string
-	Cover  string
-	TOC    map[string]string // dosya -> ilk içindekiler etiketi
-	closer io.Closer
+	Files     map[string]*zip.File
+	Meta      map[string]string
+	Spine     []string
+	CSS       []string
+	Cover     string
+	Fonts     []string
+	Scrambled map[string]bool   // karıştırılmış (obfuscated) fontlar
+	TOC       map[string]string // dosya -> ilk içindekiler etiketi
+	closer    io.Closer
 }
 
 func (b *Book) Close() { b.closer.Close() }
@@ -76,7 +78,7 @@ func OpenBook(file string) (*Book, error) {
 	if err != nil {
 		return nil, err
 	}
-	b := &Book{Files: map[string]*zip.File{}, Meta: map[string]string{}, TOC: map[string]string{}, closer: z}
+	b := &Book{Files: map[string]*zip.File{}, Meta: map[string]string{}, TOC: map[string]string{}, Scrambled: map[string]bool{}, closer: z}
 	for _, f := range z.File {
 		b.Files[f.Name] = f
 	}
@@ -89,9 +91,9 @@ func OpenBook(file string) (*Book, error) {
 		b.Close()
 		return nil, fmt.Errorf("container.xml okunamadı: %v", err)
 	}
-	if _, drm := b.Files["META-INF/rights.xml"]; drm {
+	if err := b.checkEncryption(); err != nil {
 		b.Close()
-		return nil, fmt.Errorf("DRM korumalı EPUB desteklenmiyor")
+		return nil, err
 	}
 	opfPath := cont.Root[0].Path
 	var opf struct {
@@ -148,6 +150,9 @@ func OpenBook(file string) (*Book, error) {
 	for _, it := range opf.Items {
 		p, _ := resolve(opfPath, it.Href)
 		href[it.ID] = p
+		if fontTypes[strings.ToLower(path.Ext(p))] != "" {
+			b.Fonts = append(b.Fonts, p)
+		}
 		if it.Type == "text/css" {
 			b.CSS = append(b.CSS, p)
 		}
@@ -183,4 +188,36 @@ func OpenBook(file string) (*Book, error) {
 		walk(toc.Points)
 	}
 	return b, nil
+}
+
+// checkEncryption: font karıştırma dışındaki her şifreleme DRM sayılır.
+func (b *Book) checkEncryption() error {
+	const name = "META-INF/encryption.xml"
+	if _, ok := b.Files[name]; !ok {
+		return nil
+	}
+	var enc struct {
+		Data []struct {
+			Method struct {
+				Algorithm string `xml:"Algorithm,attr"`
+			} `xml:"EncryptionMethod"`
+			Ref struct {
+				URI string `xml:"URI,attr"`
+			} `xml:"CipherData>CipherReference"`
+		} `xml:"EncryptedData"`
+	}
+	if err := b.xml(name, &enc); err != nil {
+		return fmt.Errorf("encryption.xml okunamadı: %w", err)
+	}
+	for _, d := range enc.Data {
+		if a := d.Method.Algorithm; a != "http://www.idpf.org/2008/embedding" && a != "http://ns.adobe.com/pdf/enc#RC" {
+			return fmt.Errorf("DRM korumalı EPUB desteklenmiyor")
+		}
+		uri, err := url.PathUnescape(d.Ref.URI)
+		if err != nil {
+			uri = d.Ref.URI
+		}
+		b.Scrambled[uri] = true
+	}
+	return nil
 }
