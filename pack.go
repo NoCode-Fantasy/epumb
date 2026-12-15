@@ -1,4 +1,6 @@
-// pack.go: book.md + images/ + fonts/ -> EPUB 3.
+// pack.go: Builds a clean EPUB 3 archive from book.md, images/, and fonts/.
+//
+// Archive layout:
 //
 //	OEBPS/content.opf, toc.ncx
 //	OEBPS/text/  styles/  images/  fonts/
@@ -42,219 +44,281 @@ nav ol { list-style: none; }
 .footnote { font-size: 0.85em; margin-top: 1em; }
 `
 
-var wraps = map[string]bool{"epigraph": true, "quote": true, "center": true, "right": true}
-
-var imageTypes = map[string]string{".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
-	".gif": "image/gif", ".svg": "image/svg+xml", ".webp": "image/webp"}
-
-var fontTypes = map[string]string{".otf": "font/otf", ".ttf": "font/ttf", ".woff": "font/woff", ".woff2": "font/woff2"}
-
-type PackOptions struct {
-	JPEGQuality int // 0: resimlere dokunma (kayıpsız)
+var validWraps = map[string]bool{
+	"epigraph": true, "quote": true, "center": true, "right": true,
 }
 
-func esc(s string) string {
-	var b strings.Builder
-	xml.EscapeText(&b, []byte(s)) // strings.Builder yazımı hata döndürmez
-	return b.String()
+var imageTypes = map[string]string{
+	".jpg":  "image/jpeg",
+	".jpeg": "image/jpeg",
+	".png":  "image/png",
+	".gif":  "image/gif",
+	".svg":  "image/svg+xml",
+	".webp": "image/webp",
+}
+
+var fontTypes = map[string]string{
+	".otf":   "font/otf",
+	".ttf":   "font/ttf",
+	".woff":  "font/woff",
+	".woff2": "font/woff2",
+}
+
+// PackOptions configures EPUB packing behavior.
+type PackOptions struct {
+	JPEGQuality int // 0 leaves JPEG images untouched (lossless)
+}
+
+func escapeXML(s string) string {
+	var builder strings.Builder
+	xml.EscapeText(&builder, []byte(s))
+	return builder.String()
 }
 
 type chapter struct {
-	file, title string
-	level       int
-	body        strings.Builder
-	notes       []string
+	file  string
+	title string
+	level int
+	body  strings.Builder
+	notes []string
 }
 
 type packer struct {
-	d       Doc
-	images  []string          // md içindeki kaynak yollar, ilk geçiş sırasıyla
-	names   map[string]string // kaynak yol -> images/ad
-	used    map[string]bool
-	noteNum map[string]int // XML id'leri için güvenli sıra numarası
-	refSeen map[string]bool
+	doc       Doc
+	images    []string          // source image paths in first-seen order
+	names     map[string]string // source path -> EPUB path (images/name)
+	usedNames map[string]bool
+	noteNum   map[string]int // stable numeric IDs for XML footnote anchors
+	refSeen   map[string]bool
 }
 
-func newPacker(d Doc) *packer {
-	return &packer{d: d, names: map[string]string{}, used: map[string]bool{}, noteNum: map[string]int{}, refSeen: map[string]bool{}}
+func newPacker(doc Doc) *packer {
+	return &packer{
+		doc:       doc,
+		names:     map[string]string{},
+		usedNames: map[string]bool{},
+		noteNum:   map[string]int{},
+		refSeen:   map[string]bool{},
+	}
 }
 
 func (p *packer) warn(format string, args ...any) {
-	p.d.Warn = append(p.d.Warn, fmt.Sprintf(format, args...))
+	p.doc.Warn = append(p.doc.Warn, fmt.Sprintf(format, args...))
 }
 
-// image kaynak yolu EPUB içindeki images/ adına çevirir.
-func (p *packer) image(src string) string {
-	if name, ok := p.names[src]; ok {
-		return name
+// registerImage assigns a unique EPUB path under images/ for a source image path.
+func (p *packer) registerImage(src string) string {
+	if existing, ok := p.names[src]; ok {
+		return existing
 	}
+
 	ext := path.Ext(src)
 	base := safeName(strings.TrimSuffix(path.Base(src), ext))
 	ext = strings.ToLower(ext)
-	name := "images/" + base + ext
-	for i := 2; p.used[strings.ToLower(name)]; i++ {
-		name = fmt.Sprintf("images/%s-%d%s", base, i, ext)
+
+	outName := "images/" + base + ext
+	for suffix := 2; p.usedNames[strings.ToLower(outName)]; suffix++ {
+		outName = fmt.Sprintf("images/%s-%d%s", base, suffix, ext)
 	}
-	p.used[strings.ToLower(name)] = true
-	p.names[src] = name
+
+	p.usedNames[strings.ToLower(outName)] = true
+	p.names[src] = outName
 	p.images = append(p.images, src)
-	return name
+	return outName
 }
 
-func (p *packer) img(src string) string {
-	return fmt.Sprintf(`<img src="../%s" alt=""/>`, esc(p.image(src)))
+func (p *packer) imgTag(src string) string {
+	return fmt.Sprintf(`<img src="../%s" alt=""/>`, escapeXML(p.registerImage(src)))
 }
 
-func (p *packer) num(id string) int {
+func (p *packer) noteIndex(id string) int {
 	if p.noteNum[id] == 0 {
 		p.noteNum[id] = len(p.noteNum) + 1
 	}
 	return p.noteNum[id]
 }
 
-func (p *packer) inline(rs []Run, c *chapter) string {
-	var b strings.Builder
-	for _, r := range rs {
+// inlineXHTML renders Runs into XHTML inline markup and tracks footnotes referenced by chapter ch.
+func (p *packer) inlineXHTML(runs []Run, ch *chapter) string {
+	var builder strings.Builder
+
+	for _, run := range runs {
 		switch {
-		case r.Img != "":
-			b.WriteString(p.img(r.Img))
-		case r.Note != "":
-			if _, ok := p.d.Notes[r.Note]; !ok {
-				p.warn("tanımsız dipnot: [^%s]", r.Note)
+		case run.Img != "":
+			builder.WriteString(p.imgTag(run.Img))
+
+		case run.Note != "":
+			if _, ok := p.doc.Notes[run.Note]; !ok {
+				p.warn("undefined footnote: [^%s]", run.Note)
 				continue
 			}
-			n := p.num(r.Note)
-			if !slices.Contains(c.notes, r.Note) {
-				c.notes = append(c.notes, r.Note)
+
+			num := p.noteIndex(run.Note)
+			if !slices.Contains(ch.notes, run.Note) {
+				ch.notes = append(ch.notes, run.Note)
 			}
-			id := ""
-			if key := c.file + "/" + r.Note; !p.refSeen[key] {
-				p.refSeen[key] = true
-				id = fmt.Sprintf(` id="ref%d"`, n)
+
+			// Assign backlink id="refN" only on the first reference to this note in the chapter
+			refIDAttr := ""
+			seenKey := ch.file + "/" + run.Note
+			if !p.refSeen[seenKey] {
+				p.refSeen[seenKey] = true
+				refIDAttr = fmt.Sprintf(` id="ref%d"`, num)
 			}
-			fmt.Fprintf(&b, `<sup><a epub:type="noteref"%s href="#fn%d">%s</a></sup>`, id, n, esc(r.Note))
-		case r.Text == "\n":
-			b.WriteString("<br/>")
+			fmt.Fprintf(&builder, `<sup><a epub:type="noteref"%s href="#fn%d">%s</a></sup>`, refIDAttr, num, escapeXML(run.Note))
+
+		case run.Text == "\n":
+			builder.WriteString("<br/>")
+
 		default:
-			s := esc(r.Text)
-			for _, t := range []struct {
-				on  bool
-				tag string
-			}{{r.I, "em"}, {r.B, "strong"}, {r.U, "u"}, {r.Sub, "sub"}, {r.Sup, "sup"}} {
-				if t.on {
-					s = "<" + t.tag + ">" + s + "</" + t.tag + ">"
+			escaped := escapeXML(run.Text)
+			wrappers := []struct {
+				enabled bool
+				tag     string
+			}{
+				{run.I, "em"},
+				{run.B, "strong"},
+				{run.U, "u"},
+				{run.Sub, "sub"},
+				{run.Sup, "sup"},
+			}
+			for _, w := range wrappers {
+				if w.enabled {
+					escaped = "<" + w.tag + ">" + escaped + "</" + w.tag + ">"
 				}
 			}
-			b.WriteString(s)
+			builder.WriteString(escaped)
 		}
 	}
-	return b.String()
+
+	return builder.String()
 }
 
-// chapters blokları her #, ## ve --- noktasından ayrı dosyalara böler.
+// chapters splits document blocks into separate XHTML chapter files at #, ##, and --- boundaries.
 func (p *packer) chapters() []*chapter {
-	var out []*chapter
-	var c *chapter
-	wrap, list := "", false
+	var result []*chapter
+	var cur *chapter
+	currentWrap := ""
+	inList := false
+
 	closeList := func() {
-		if list {
-			c.body.WriteString("</ul>\n")
-			list = false
+		if inList {
+			cur.body.WriteString("</ul>\n")
+			inList = false
 		}
 	}
-	closeAll := func() {
+
+	closeContainers := func() {
 		closeList()
-		if wrap != "" {
-			c.body.WriteString("</div>\n")
-			wrap = ""
+		if currentWrap != "" {
+			cur.body.WriteString("</div>\n")
+			currentWrap = ""
 		}
 	}
-	start := func() {
-		if c != nil {
-			closeAll()
-			if c.body.Len() == 0 {
+
+	startChapter := func() {
+		if cur != nil {
+			closeContainers()
+			// Reuse an empty chapter buffer instead of creating an empty XHTML file
+			if cur.body.Len() == 0 {
 				return
 			}
 		}
-		c = &chapter{file: fmt.Sprintf("ch%03d.xhtml", len(out)+1)}
-		out = append(out, c)
+		cur = &chapter{file: fmt.Sprintf("ch%03d.xhtml", len(result)+1)}
+		result = append(result, cur)
 	}
-	for _, b := range p.d.Blocks {
-		if c == nil || b.Kind == "page" || (b.Kind == "h" && b.Level <= 2) {
-			start()
-			if b.Kind == "page" {
+
+	for _, block := range p.doc.Blocks {
+		if cur == nil || block.Kind == "page" || (block.Kind == "h" && block.Level <= 2) {
+			startChapter()
+			if block.Kind == "page" {
 				continue
 			}
 		}
-		if b.Wrap != "" && !wraps[b.Wrap] {
-			p.warn("bilinmeyen blok adı ::: %s (düz metin sayıldı)", b.Wrap)
-			b.Wrap = ""
+
+		if block.Wrap != "" && !validWraps[block.Wrap] {
+			p.warn("unknown block type ::: %s (treated as plain text)", block.Wrap)
+			block.Wrap = ""
 		}
-		if b.Kind != "li" || b.Wrap != wrap {
+
+		if block.Kind != "li" || block.Wrap != currentWrap {
 			closeList()
 		}
-		if b.Wrap != wrap {
-			closeAll()
-			if wrap = b.Wrap; wrap != "" {
-				fmt.Fprintf(&c.body, "<div class=\"%s\">\n", wrap)
+		if block.Wrap != currentWrap {
+			closeContainers()
+			currentWrap = block.Wrap
+			if currentWrap != "" {
+				fmt.Fprintf(&cur.body, "<div class=\"%s\">\n", currentWrap)
 			}
 		}
-		switch b.Kind {
+
+		switch block.Kind {
 		case "h":
-			if b.Level <= 2 && c.title == "" {
-				c.title, c.level = plain(b.Runs), b.Level
+			if block.Level <= 2 && cur.title == "" {
+				cur.title = plainText(block.Runs)
+				cur.level = block.Level
 			}
-			fmt.Fprintf(&c.body, "<h%d>%s</h%d>\n", b.Level, p.inline(b.Runs, c), b.Level)
+			fmt.Fprintf(&cur.body, "<h%d>%s</h%d>\n", block.Level, p.inlineXHTML(block.Runs, cur), block.Level)
+
 		case "p":
-			fmt.Fprintf(&c.body, "<p>%s</p>\n", p.inline(b.Runs, c))
+			fmt.Fprintf(&cur.body, "<p>%s</p>\n", p.inlineXHTML(block.Runs, cur))
+
 		case "li":
-			if !list {
-				c.body.WriteString("<ul>\n")
-				list = true
+			if !inList {
+				cur.body.WriteString("<ul>\n")
+				inList = true
 			}
-			fmt.Fprintf(&c.body, "<li>%s</li>\n", p.inline(b.Runs, c))
+			fmt.Fprintf(&cur.body, "<li>%s</li>\n", p.inlineXHTML(block.Runs, cur))
+
 		case "break":
-			c.body.WriteString("<p class=\"break\">* * *</p>\n")
+			cur.body.WriteString("<p class=\"break\">* * *</p>\n")
+
 		case "img":
-			fmt.Fprintf(&c.body, "<p class=\"img\">%s</p>\n", p.img(b.Src))
+			fmt.Fprintf(&cur.body, "<p class=\"img\">%s</p>\n", p.imgTag(block.Src))
+
 		case "table":
-			c.body.WriteString("<table>\n")
-			for _, row := range b.Rows {
-				c.body.WriteString("<tr>")
+			cur.body.WriteString("<table>\n")
+			for _, row := range block.Rows {
+				cur.body.WriteString("<tr>")
 				for _, cell := range row {
-					rs, _ := parseInline(cell)
-					writeAll(&c.body, "<td>", p.inline(rs, c), "</td>")
+					runs, _ := parseInline(cell)
+					writeAll(&cur.body, "<td>", p.inlineXHTML(runs, cur), "</td>")
 				}
-				c.body.WriteString("</tr>\n")
+				cur.body.WriteString("</tr>\n")
 			}
-			c.body.WriteString("</table>\n")
+			cur.body.WriteString("</table>\n")
 		}
 	}
-	if c != nil {
-		closeAll()
-		if c.body.Len() == 0 {
-			out = out[:len(out)-1]
+
+	if cur != nil {
+		closeContainers()
+		if cur.body.Len() == 0 {
+			result = result[:len(result)-1]
 		}
 	}
-	for _, ch := range out {
-		// Not içinden nota atıf olabileceği için liste büyürken gezilir.
+
+	// Append footnote definitions referenced in each chapter (using index loop because notes can reference other notes)
+	for _, ch := range result {
 		for i := 0; i < len(ch.notes); i++ {
 			id := ch.notes[i]
-			n := p.num(id)
-			text := p.inline(p.d.Notes[id], ch)
-			fmt.Fprintf(&ch.body, "<aside epub:type=\"footnote\" class=\"footnote\" id=\"fn%d\"><p><a href=\"#ref%d\">%s</a>. %s</p></aside>\n",
-				n, n, esc(id), text)
+			num := p.noteIndex(id)
+			noteBody := p.inlineXHTML(p.doc.Notes[id], ch)
+			fmt.Fprintf(&ch.body,
+				"<aside epub:type=\"footnote\" class=\"footnote\" id=\"fn%d\"><p><a href=\"#ref%d\">%s</a>. %s</p></aside>\n",
+				num, num, escapeXML(id), noteBody)
 		}
 	}
-	for id := range p.d.Notes {
+
+	for id := range p.doc.Notes {
 		if p.noteNum[id] == 0 {
-			p.warn("hiç atıf yapılmayan dipnot atlandı: [^%s]", id)
+			p.warn("unused footnote skipped: [^%s]", id)
 		}
 	}
-	return out
+
+	return result
 }
 
-func page(lang, title, body string) string {
+func wrapXHTMLPage(lang, title, body string) string {
 	return fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="%[1]s" lang="%[1]s">
@@ -262,294 +326,366 @@ func page(lang, title, body string) string {
 <body>
 %[3]s</body>
 </html>
-`, esc(lang), esc(title), body)
+`, escapeXML(lang), escapeXML(title), body)
 }
 
-type entry struct {
+type tocEntry struct {
 	title, href string
-	level       int // 1: kısım; altındaki 2'ler içine girer
+	level       int // 1: part; subsequent level-2 entries nest beneath it
 }
 
-// tree girdileri iç içe listeye çevirir.
-func tree(es []entry, item func(entry) (open, close string), list [2]string) string {
-	var b strings.Builder
-	part, nested := "", false
-	end := func() {
-		if nested {
-			b.WriteString(list[1])
-			nested = false
+// buildTOCTree formats flat TOC entries into nested HTML <ol> or NCX <navPoint> markup.
+func buildTOCTree(entries []tocEntry, renderItem func(tocEntry) (open, close string), listTags [2]string) string {
+	var builder strings.Builder
+	pendingClose := ""
+	inNestedList := false
+
+	closePart := func() {
+		if inNestedList {
+			builder.WriteString(listTags[1])
+			inNestedList = false
 		}
-		b.WriteString(part)
-		part = ""
+		builder.WriteString(pendingClose)
+		pendingClose = ""
 	}
-	for _, e := range es {
-		open, close := item(e)
+
+	for _, entry := range entries {
+		open, closeTag := renderItem(entry)
 		switch {
-		case e.level == 1:
-			end()
-			b.WriteString(open)
-			part = close
-		case part != "" && e.level > 1:
-			if !nested {
-				b.WriteString(list[0])
-				nested = true
+		case entry.level == 1:
+			closePart()
+			builder.WriteString(open)
+			pendingClose = closeTag
+
+		case pendingClose != "" && entry.level > 1:
+			if !inNestedList {
+				builder.WriteString(listTags[0])
+				inNestedList = true
 			}
-			writeAll(&b, open, close)
+			writeAll(&builder, open, closeTag)
+
 		default:
-			end()
-			writeAll(&b, open, close)
+			closePart()
+			writeAll(&builder, open, closeTag)
 		}
 	}
-	end()
-	return b.String()
+
+	closePart()
+	return builder.String()
 }
 
-// fontCSS dosya adından kalınlık/italik çıkarıp tek bir aile tanımlar.
-func (p *packer) fontCSS(names []string) string {
-	var b strings.Builder
-	seen := map[string]bool{}
-	for _, n := range names {
-		base := strings.ToLower(strings.TrimSuffix(n, path.Ext(n)))
-		weight, style := "normal", "normal"
-		if strings.Contains(base, "bold") {
+// fontCSS generates @font-face rules from font filenames (inferring bold/italic from the name).
+func (p *packer) fontCSS(fontFiles []string) string {
+	var builder strings.Builder
+	seenVariants := map[string]bool{}
+
+	for _, filename := range fontFiles {
+		stem := strings.ToLower(strings.TrimSuffix(filename, path.Ext(filename)))
+		weight := "normal"
+		style := "normal"
+
+		if strings.Contains(stem, "bold") {
 			weight = "bold"
 		}
-		if strings.Contains(base, "italic") || strings.Contains(base, "oblique") || strings.HasSuffix(base, "it") {
+		if strings.Contains(stem, "italic") || strings.Contains(stem, "oblique") || strings.HasSuffix(stem, "it") {
 			style = "italic"
 		}
-		if seen[weight+style] {
-			p.warn("fonts/%s kullanılmıyor: aynı kalınlık/stil zaten var", n)
+
+		variantKey := weight + "|" + style
+		if seenVariants[variantKey] {
+			p.warn("fonts/%s skipped: a font with the same weight/style is already registered", filename)
 			continue
 		}
-		seen[weight+style] = true
-		fmt.Fprintf(&b, "@font-face { font-family: \"book\"; font-weight: %s; font-style: %s; src: url(\"../fonts/%s\"); }\n", weight, style, n)
+		seenVariants[variantKey] = true
+
+		fmt.Fprintf(&builder,
+			"@font-face { font-family: \"book\"; font-weight: %s; font-style: %s; src: url(\"../fonts/%s\"); }\n",
+			weight, style, filename)
 	}
-	if b.Len() > 0 {
-		b.WriteString("body { font-family: \"book\", serif; }\n")
+
+	if builder.Len() > 0 {
+		builder.WriteString("body { font-family: \"book\", serif; }\n")
 	}
-	return b.String()
+	return builder.String()
 }
 
-// modified, SOURCE_DATE_EPOCH verilirse tekrarlanabilir çıktı sağlar.
-func modified() string {
+// modifiedTimestamp returns an ISO-8601 UTC timestamp, honoring SOURCE_DATE_EPOCH for reproducible builds.
+func modifiedTimestamp() string {
 	t := time.Now()
-	if s, err := strconv.ParseInt(os.Getenv("SOURCE_DATE_EPOCH"), 10, 64); err == nil {
-		t = time.Unix(s, 0)
+	if epochStr := os.Getenv("SOURCE_DATE_EPOCH"); epochStr != "" {
+		if sec, err := strconv.ParseInt(epochStr, 10, 64); err == nil {
+			t = time.Unix(sec, 0)
+		}
 	}
 	return t.UTC().Format("2006-01-02T15:04:05Z")
 }
 
-// epubWriter ilk hatayı saklar; çağıran sonda bir kez bakar.
+// epubWriter writes entries to a zip archive and latches the first error encountered.
 type epubWriter struct {
-	z   *zip.Writer
+	zip *zip.Writer
 	err error
 }
 
-func newEPUBWriter(w io.Writer) *epubWriter {
-	e := &epubWriter{z: zip.NewWriter(w)}
-	e.z.RegisterCompressor(zip.Deflate, func(w io.Writer) (io.WriteCloser, error) {
+func newEPUBWriter(out io.Writer) *epubWriter {
+	writer := &epubWriter{zip: zip.NewWriter(out)}
+	writer.zip.RegisterCompressor(zip.Deflate, func(w io.Writer) (io.WriteCloser, error) {
 		return flate.NewWriter(w, flate.BestCompression)
 	})
-	// mimetype ilk ve sıkıştırmasız olmalı.
-	m, err := e.z.CreateRaw(&zip.FileHeader{Name: "mimetype", Method: zip.Store, CRC32: 0x2cab616f, CompressedSize64: 20, UncompressedSize64: 20})
-	if err == nil {
-		_, err = io.WriteString(m, "application/epub+zip")
+
+	// EPUB spec requires "mimetype" to be the very first entry, stored uncompressed with no extra fields
+	mimetypeHeader := &zip.FileHeader{
+		Name:               "mimetype",
+		Method:             zip.Store,
+		CRC32:              0x2cab616f,
+		CompressedSize64:   20,
+		UncompressedSize64: 20,
 	}
-	e.err = err
-	return e
+	entryWriter, err := writer.zip.CreateRaw(mimetypeHeader)
+	if err == nil {
+		_, err = io.WriteString(entryWriter, "application/epub+zip")
+	}
+	writer.err = err
+	return writer
 }
 
-func (e *epubWriter) write(name string, data []byte, method uint16) {
+func (e *epubWriter) writeBytes(name string, data []byte, method uint16) {
 	if e.err != nil {
 		return
 	}
-	w, err := e.z.CreateHeader(&zip.FileHeader{Name: name, Method: method})
+	entryWriter, err := e.zip.CreateHeader(&zip.FileHeader{Name: name, Method: method})
 	if err == nil {
-		_, err = w.Write(data)
+		_, err = entryWriter.Write(data)
 	}
 	e.err = err
 }
 
-func (e *epubWriter) text(name, data string) { e.write(name, []byte(data), zip.Deflate) }
+func (e *epubWriter) writeText(name, content string) {
+	e.writeBytes(name, []byte(content), zip.Deflate)
+}
 
-func Pack(in, out string, opt PackOptions) error {
-	if !strings.EqualFold(filepath.Ext(out), ".epub") {
-		return fmt.Errorf("çıktı .epub uzantılı olmalı: %s", out)
+// Pack compiles a directory or .zip archive containing book.md into an EPUB 3 file.
+func Pack(inputPath, outputPath string, opt PackOptions) error {
+	if !strings.EqualFold(filepath.Ext(outputPath), ".epub") {
+		return fmt.Errorf("output path must end with .epub: %s", outputPath)
 	}
-	var fsys fs.FS
-	if strings.HasSuffix(strings.ToLower(in), ".zip") {
-		z, err := zip.OpenReader(in)
+
+	// Step 1: Open input source (either a .zip archive or a directory)
+	var inputFS fs.FS
+	if strings.HasSuffix(strings.ToLower(inputPath), ".zip") {
+		zipReader, err := zip.OpenReader(inputPath)
 		if err != nil {
 			return err
 		}
-		defer z.Close()
-		fsys = z
+		defer zipReader.Close()
+		inputFS = zipReader
 	} else {
-		fsys = os.DirFS(in)
+		inputFS = os.DirFS(inputPath)
 	}
-	src, err := fs.ReadFile(fsys, "book.md")
+
+	mdBytes, err := fs.ReadFile(inputFS, "book.md")
 	if err != nil {
-		return fmt.Errorf("%s içinde book.md yok: %w", in, err)
+		return fmt.Errorf("book.md not found in %s: %w", inputPath, err)
 	}
-	p := newPacker(parseMD(string(src)))
-	meta := p.d.Meta
-	title, lang, id := meta["title"], meta["language"], meta["identifier"]
+
+	// Step 2: Parse Markdown, validate required metadata, and split chapters
+	p := newPacker(parseMD(string(mdBytes)))
+	meta := p.doc.Meta
+
+	title := meta["title"]
 	if title == "" {
-		return fmt.Errorf("book.md başında title yok")
+		return fmt.Errorf("missing title in book.md frontmatter")
 	}
+
+	lang := meta["language"]
 	if lang == "" {
 		lang = "und"
 	}
-	if id == "" {
-		id = fmt.Sprintf("urn:sha1:%x", sha1.Sum([]byte(title+meta["author"])))
-	}
-	cover := meta["cover"]
-	coverName := ""
-	if cover != "" {
-		coverName = p.image(cover) // çakışmada asıl ad kapağın olsun
-	}
-	chs := p.chapters()
-	if len(chs) == 0 {
-		return fmt.Errorf("book.md içinde metin yok")
+
+	bookID := meta["identifier"]
+	if bookID == "" {
+		bookID = fmt.Sprintf("urn:sha1:%x", sha1.Sum([]byte(title+meta["author"])))
 	}
 
-	var fonts []string
-	if list, err := fs.ReadDir(fsys, "fonts"); err == nil {
-		for _, f := range list {
-			if !f.IsDir() && fontTypes[strings.ToLower(path.Ext(f.Name()))] != "" {
-				if safeName(f.Name()[:len(f.Name())-len(path.Ext(f.Name()))])+path.Ext(f.Name()) != f.Name() {
-					return fmt.Errorf("font adında boşluk ya da özel karakter var: %s", f.Name())
-				}
-				fonts = append(fonts, f.Name())
+	coverSrc := meta["cover"]
+	coverOutName := ""
+	if coverSrc != "" {
+		// Register cover first so it owns "images/cover.*" if filenames collide
+		coverOutName = p.registerImage(coverSrc)
+	}
+
+	chapters := p.chapters()
+	if len(chapters) == 0 {
+		return fmt.Errorf("no content found in book.md")
+	}
+
+	// Discover optional fonts under fonts/
+	var fontFiles []string
+	if dirEntries, err := fs.ReadDir(inputFS, "fonts"); err == nil {
+		for _, entry := range dirEntries {
+			if entry.IsDir() {
+				continue
 			}
+			ext := path.Ext(entry.Name())
+			if fontTypes[strings.ToLower(ext)] == "" {
+				continue
+			}
+			stem := strings.TrimSuffix(entry.Name(), ext)
+			if safeName(stem)+ext != entry.Name() {
+				return fmt.Errorf("font filename contains spaces or special characters: %s", entry.Name())
+			}
+			fontFiles = append(fontFiles, entry.Name())
 		}
 	}
 
-	tmp, err := os.CreateTemp(filepath.Dir(out), ".epubmd-*")
+	// Step 3: Create temporary output file and write EPUB container boilerplate
+	tmpFile, err := os.CreateTemp(filepath.Dir(outputPath), ".epubmd-*")
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name())
-	defer tmp.Close()
-	w := newEPUBWriter(tmp)
-	w.text("META-INF/container.xml", `<?xml version="1.0"?>
+	defer os.Remove(tmpFile.Name())
+	defer tmpFile.Close()
+
+	writer := newEPUBWriter(tmpFile)
+	writer.writeText("META-INF/container.xml", `<?xml version="1.0"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`)
-	w.text("OEBPS/styles/style.css", p.fontCSS(fonts)+baseCSS)
+	writer.writeText("OEBPS/styles/style.css", p.fontCSS(fontFiles)+baseCSS)
 
-	var manifest, spine strings.Builder
-	item := func(id, href, typ, props string) {
+	var manifestBuf, spineBuf strings.Builder
+	addManifestItem := func(id, href, mediaType, props string) {
+		propsAttr := ""
 		if props != "" {
-			props = ` properties="` + props + `"`
+			propsAttr = ` properties="` + props + `"`
 		}
-		fmt.Fprintf(&manifest, "<item id=\"%s\" href=\"%s\" media-type=\"%s\"%s/>\n", id, esc(href), typ, props)
+		fmt.Fprintf(&manifestBuf, "<item id=\"%s\" href=\"%s\" media-type=\"%s\"%s/>\n", id, escapeXML(href), mediaType, propsAttr)
 	}
-	add := func(id, file, body, t, props string) {
-		w.text("OEBPS/text/"+file, page(lang, t, body))
-		item(id, "text/"+file, "application/xhtml+xml", props)
-		fmt.Fprintf(&spine, "<itemref idref=\"%s\"/>\n", id)
+	addXHTMLToSpine := func(id, filename, body, pageTitle, props string) {
+		writer.writeText("OEBPS/text/"+filename, wrapXHTMLPage(lang, pageTitle, body))
+		addManifestItem(id, "text/"+filename, "application/xhtml+xml", props)
+		fmt.Fprintf(&spineBuf, "<itemref idref=\"%s\"/>\n", id)
 	}
-	item("css", "styles/style.css", "text/css", "")
 
-	shrunk := 0
-	for n, source := range p.images {
-		name := p.names[source]
-		typ := imageTypes[path.Ext(name)]
-		if typ == "" {
-			return fmt.Errorf("EPUB'da desteklenmeyen resim türü: %s", source)
+	addManifestItem("css", "styles/style.css", "text/css", "")
+
+	// Step 4: Pack referenced images (with optional lossy JPEG recompression) and fonts
+	shrunkCount := 0
+	for idx, srcPath := range p.images {
+		outName := p.names[srcPath]
+		mediaType := imageTypes[path.Ext(outName)]
+		if mediaType == "" {
+			return fmt.Errorf("unsupported image format for EPUB: %s", srcPath)
 		}
-		data, err := fs.ReadFile(fsys, path.Clean(source))
+
+		data, err := fs.ReadFile(inputFS, path.Clean(srcPath))
 		if err != nil {
-			return fmt.Errorf("resim okunamadı: %s: %w", source, err)
+			return fmt.Errorf("could not read image: %s: %w", srcPath, err)
 		}
-		if opt.JPEGQuality > 0 && typ == "image/jpeg" {
-			if small, ok := recompressJPEG(data, opt.JPEGQuality); ok {
-				data, shrunk = small, shrunk+1
+
+		if opt.JPEGQuality > 0 && mediaType == "image/jpeg" {
+			if recompressed, ok := recompressJPEG(data, opt.JPEGQuality); ok {
+				data = recompressed
+				shrunkCount++
 			}
 		}
+
 		props := ""
-		if name == coverName {
+		if outName == coverOutName {
 			props = "cover-image"
 		}
-		item(fmt.Sprintf("img%d", n), name, typ, props)
-		w.write("OEBPS/"+name, data, bestMethod(data))
+		addManifestItem(fmt.Sprintf("img%d", idx), outName, mediaType, props)
+		writer.writeBytes("OEBPS/"+outName, data, bestMethod(data))
 	}
-	for n, name := range fonts {
-		data, err := fs.ReadFile(fsys, "fonts/"+name)
+
+	for idx, fontName := range fontFiles {
+		data, err := fs.ReadFile(inputFS, "fonts/"+fontName)
 		if err != nil {
 			return err
 		}
-		item(fmt.Sprintf("font%d", n), "fonts/"+name, fontTypes[strings.ToLower(path.Ext(name))], "")
-		w.write("OEBPS/fonts/"+name, data, bestMethod(data))
+		mediaType := fontTypes[strings.ToLower(path.Ext(fontName))]
+		addManifestItem(fmt.Sprintf("font%d", idx), "fonts/"+fontName, mediaType, "")
+		writer.writeBytes("OEBPS/fonts/"+fontName, data, bestMethod(data))
 	}
 
-	start := chs[0].file
-	if coverName != "" {
-		start = "cover.xhtml"
-		add("cover", start, fmt.Sprintf("<div class=\"cover\"><img src=\"../%s\" alt=\"%s\"/></div>\n", esc(coverName), esc(title)), title, "")
+	// Step 5: Write cover page (if set), EPUB 3 HTML nav, EPUB 2 NCX, and chapter files
+	firstPageHref := chapters[0].file
+	if coverOutName != "" {
+		firstPageHref = "cover.xhtml"
+		coverBody := fmt.Sprintf("<div class=\"cover\"><img src=\"../%s\" alt=\"%s\"/></div>\n", escapeXML(coverOutName), escapeXML(title))
+		addXHTMLToSpine("cover", firstPageHref, coverBody, title, "")
 	}
-	// İlk girdi kitabın adı: her zaman en başa döner.
-	entries := []entry{{title: title, href: start}}
-	for _, c := range chs {
-		if c.title != "" {
-			entries = append(entries, entry{c.title, c.file, c.level})
+
+	// First TOC entry always points to the start of the book (cover or first chapter)
+	tocEntries := []tocEntry{{title: title, href: firstPageHref}}
+	for _, ch := range chapters {
+		if ch.title != "" {
+			tocEntries = append(tocEntries, tocEntry{title: ch.title, href: ch.file, level: ch.level})
 		}
 	}
-	heading := "Contents"
+
+	// Localize the TOC heading when the book's language is Turkish
+	tocHeading := "Contents"
 	if strings.HasPrefix(lang, "tr") {
-		heading = "İçindekiler"
+		tocHeading = "İçindekiler"
 	}
-	nav := "<nav epub:type=\"toc\" id=\"toc\">\n<h2>" + heading + "</h2>\n<ol>\n" +
-		tree(entries, func(e entry) (string, string) {
-			return fmt.Sprintf("<li><a href=\"%s\">%s</a>", e.href, esc(e.title)), "</li>\n"
-		}, [2]string{"\n<ol>\n", "</ol>\n"}) + "</ol>\n</nav>\n"
-	add("nav", "toc.xhtml", nav, heading, "nav")
 
-	order := 0
-	seenHref := map[string]int{}
-	ncx := tree(entries, func(e entry) (string, string) {
-		// Aynı hedefe giden girdiler aynı playOrder'ı paylaşmak zorunda.
-		if seenHref[e.href] == 0 {
-			order++
-			seenHref[e.href] = order
+	navHTML := "<nav epub:type=\"toc\" id=\"toc\">\n<h2>" + tocHeading + "</h2>\n<ol>\n" +
+		buildTOCTree(tocEntries, func(e tocEntry) (string, string) {
+			return fmt.Sprintf("<li><a href=\"%s\">%s</a>", e.href, escapeXML(e.title)), "</li>\n"
+		}, [2]string{"\n<ol>\n", "</ol>\n"}) +
+		"</ol>\n</nav>\n"
+	addXHTMLToSpine("nav", "toc.xhtml", navHTML, tocHeading, "nav")
+
+	// Build EPUB 2 NCX for legacy reader compatibility
+	playOrder := 0
+	playOrderByHref := map[string]int{}
+	ncxRaw := buildTOCTree(tocEntries, func(e tocEntry) (string, string) {
+		// Entries targeting the same file must share the same playOrder
+		if playOrderByHref[e.href] == 0 {
+			playOrder++
+			playOrderByHref[e.href] = playOrder
 		}
-		return fmt.Sprintf("<navPoint id=\"\" playOrder=\"%d\"><navLabel><text>%s</text></navLabel><content src=\"text/%s\"/>\n",
-			seenHref[e.href], esc(e.title), e.href), "</navPoint>\n"
+		openTag := fmt.Sprintf("<navPoint id=\"\" playOrder=\"%d\"><navLabel><text>%s</text></navLabel><content src=\"text/%s\"/>\n",
+			playOrderByHref[e.href], escapeXML(e.title), e.href)
+		return openTag, "</navPoint>\n"
 	}, [2]string{"", ""})
-	// id'ler benzersiz olmalı: sırayla yeniden numaralandır.
-	parts := strings.Split(ncx, "<navPoint id=\"")
-	for i := 1; i < len(parts); i++ {
-		_, rest, _ := strings.Cut(parts[i], "\"")
-		parts[i] = fmt.Sprintf("n%d\"%s", i, rest)
+
+	// Assign sequential unique XML IDs to each navPoint
+	ncxParts := strings.Split(ncxRaw, "<navPoint id=\"")
+	for i := 1; i < len(ncxParts); i++ {
+		_, rest, _ := strings.Cut(ncxParts[i], "\"")
+		ncxParts[i] = fmt.Sprintf("n%d\"%s", i, rest)
 	}
-	w.text("OEBPS/toc.ncx", fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
+	ncxXML := fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
 <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1"><head><meta name="dtb:uid" content="%s"/></head><docTitle><text>%s</text></docTitle>
 <navMap>
-%s</navMap></ncx>`, esc(id), esc(title), strings.Join(parts, "<navPoint id=\"")))
-	item("ncx", "toc.ncx", "application/x-dtbncx+xml", "")
+%s</navMap></ncx>`, escapeXML(bookID), escapeXML(title), strings.Join(ncxParts, "<navPoint id=\""))
+	writer.writeText("OEBPS/toc.ncx", ncxXML)
+	addManifestItem("ncx", "toc.ncx", "application/x-dtbncx+xml", "")
 
-	for n, c := range chs {
-		t := c.title
-		if t == "" {
-			t = title
+	for idx, ch := range chapters {
+		pageTitle := ch.title
+		if pageTitle == "" {
+			pageTitle = title
 		}
-		add(fmt.Sprintf("c%d", n), c.file, c.body.String(), t, "")
+		addXHTMLToSpine(fmt.Sprintf("c%d", idx), ch.file, ch.body.String(), pageTitle, "")
 	}
 
-	var extra strings.Builder
-	for _, m := range [][2]string{{"author", "dc:creator"}, {"publisher", "dc:publisher"}} {
-		if v := meta[m[0]]; v != "" {
-			fmt.Fprintf(&extra, "<%s>%s</%s>\n", m[1], esc(v), m[1])
+	// Step 6: Build and write content.opf
+	var extraMetaBuf strings.Builder
+	for _, field := range [][2]string{{"author", "dc:creator"}, {"publisher", "dc:publisher"}} {
+		if val := meta[field[0]]; val != "" {
+			fmt.Fprintf(&extraMetaBuf, "<%s>%s</%s>\n", field[1], escapeXML(val), field[1])
 		}
 	}
-	for _, k := range []string{"series", "series_index"} {
-		if meta[k] != "" {
-			fmt.Fprintf(&extra, "<meta name=\"calibre:%s\" content=\"%s\"/>\n", k, esc(meta[k]))
+	for _, calibreKey := range []string{"series", "series_index"} {
+		if meta[calibreKey] != "" {
+			fmt.Fprintf(&extraMetaBuf, "<meta name=\"calibre:%s\" content=\"%s\"/>\n", calibreKey, escapeXML(meta[calibreKey]))
 		}
 	}
-	if coverName != "" {
-		fmt.Fprintf(&extra, "<meta name=\"cover\" content=\"img%d\"/>\n", slices.Index(p.images, cover))
+	if coverOutName != "" {
+		fmt.Fprintf(&extraMetaBuf, "<meta name=\"cover\" content=\"img%d\"/>\n", slices.Index(p.images, coverSrc))
 	}
-	w.text("OEBPS/content.opf", fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
+
+	opfXML := fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
 <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
 <dc:identifier id="uid">%s</dc:identifier>
@@ -562,33 +698,37 @@ func Pack(in, out string, opt PackOptions) error {
 <spine toc="ncx">
 %s</spine>
 </package>
-`, esc(id), esc(title), esc(lang), modified(), extra.String(), manifest.String(), spine.String()))
+`, escapeXML(bookID), escapeXML(title), escapeXML(lang), modifiedTimestamp(), extraMetaBuf.String(), manifestBuf.String(), spineBuf.String())
+	writer.writeText("OEBPS/content.opf", opfXML)
 
-	if w.err != nil {
-		return w.err
+	// Step 7: Finalize archive and atomically move into place
+	if writer.err != nil {
+		return writer.err
 	}
-	if err := w.z.Close(); err != nil {
+	if err := writer.zip.Close(); err != nil {
 		return err
 	}
-	info, err := tmp.Stat()
+	info, err := tmpFile.Stat()
 	if err != nil {
 		return err
 	}
-	if err := tmp.Chmod(0o644); err != nil {
+	if err := tmpFile.Chmod(0o644); err != nil {
 		return err
 	}
-	if err := tmp.Close(); err != nil {
+	if err := tmpFile.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp.Name(), out); err != nil {
+	if err := os.Rename(tmpFile.Name(), outputPath); err != nil {
 		return err
 	}
-	fmt.Printf("%s: %.2f MB, %d sayfa dosyası, %d resim, %d font\n", out, float64(info.Size())/1e6, len(chs), len(p.images), len(fonts))
+
+	fmt.Printf("%s: %.2f MB, %d chapter files, %d images, %d fonts\n",
+		outputPath, float64(info.Size())/1e6, len(chapters), len(p.images), len(fontFiles))
 	if opt.JPEGQuality > 0 {
-		fmt.Printf("%d resim kalite %d ile küçültüldü\n", shrunk, opt.JPEGQuality)
+		fmt.Printf("%d images recompressed at quality %d\n", shrunkCount, opt.JPEGQuality)
 	}
-	for _, m := range p.d.Warn {
-		fmt.Println("uyarı:", m)
+	for _, msg := range p.doc.Warn {
+		fmt.Println("warning:", msg)
 	}
 	return nil
 }

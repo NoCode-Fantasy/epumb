@@ -15,21 +15,21 @@ import (
 	"testing"
 )
 
-const sample = `## Bir[^1]
+const sampleMarkdown = `## One[^1]
 
-Metin ve _eğik_ **_kalın eğik_** sözcük, 5 \* 3 ve a\_b.\
-\- satır kırmadan sonra liste sayılmaz
+Text and _italic_ **_bold italic_** word, 5 \* 3 and a\_b.\
+\- after a line break is not a list
 
 ::: epigraph
 
-Alıntı.
+Quote.
 
 :::
 
-\- tireli konuşma
+\- dashed dialogue
 
-- madde
-- iki
+- item
+- two
 
 | a | b |
 
@@ -37,136 +37,155 @@ Alıntı.
 
 ---
 
-### Alt
+### Subheading
 
-Son<sup>2</sup>.
+End<sup>2</sup>.
 
 `
 
 func TestMarkdownRoundTrip(t *testing.T) {
-	d := parseMD(sample)
-	if len(d.Warn) != 0 {
-		t.Fatal(d.Warn)
+	doc := parseMD(sampleMarkdown)
+	if len(doc.Warn) != 0 {
+		t.Fatal(doc.Warn)
 	}
-	var b strings.Builder
-	writeBlocks(&b, d.Blocks)
-	again := parseMD(b.String())
-	var c strings.Builder
-	writeBlocks(&c, again.Blocks)
-	if b.String() != c.String() {
-		t.Errorf("kararsız:\n%s\n---\n%s", b.String(), c.String())
+
+	var firstOut strings.Builder
+	writeBlocks(&firstOut, doc.Blocks)
+
+	reparsed := parseMD(firstOut.String())
+	var secondOut strings.Builder
+	writeBlocks(&secondOut, reparsed.Blocks)
+
+	if firstOut.String() != secondOut.String() {
+		t.Errorf("round-trip unstable:\n%s\n---\n%s", firstOut.String(), secondOut.String())
 	}
-	for _, want := range []string{"## Bir[^1]", "a\\_b.\\\n\\- satır", "\\- tireli", "::: epigraph", "- madde\n- iki\n", "Son<sup>2</sup>."} {
-		if !strings.Contains(b.String(), want) {
-			t.Errorf("eksik %q:\n%s", want, b.String())
+
+	expectedSnippets := []string{
+		"## One[^1]",
+		"a\\_b.\\\n\\- after",
+		"\\- dashed",
+		"::: epigraph",
+		"- item\n- two\n",
+		"End<sup>2</sup>.",
+	}
+	for _, want := range expectedSnippets {
+		if !strings.Contains(firstOut.String(), want) {
+			t.Errorf("missing %q in:\n%s", want, firstOut.String())
 		}
 	}
 }
 
 func TestParseWarnings(t *testing.T) {
-	d := parseMD("_açık kaldı\n\n::: quote\n\nx\n")
-	if len(d.Warn) != 2 {
-		t.Errorf("2 uyarı beklenirdi: %v", d.Warn)
+	doc := parseMD("_unclosed\n\n::: quote\n\nx\n")
+	if len(doc.Warn) != 2 {
+		t.Errorf("expected 2 warnings, got: %v", doc.Warn)
 	}
 }
 
-func writeZip(t *testing.T, name string, files map[string]string) {
+func writeTestZip(t *testing.T, zipPath string, files map[string]string) {
 	t.Helper()
-	f, err := os.Create(name)
+	f, err := os.Create(zipPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	z := zip.NewWriter(f)
-	for n, data := range files {
-		w, err := z.Create(n)
+
+	zw := zip.NewWriter(f)
+	for name, content := range files {
+		w, err := zw.Create(name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		io.WriteString(w, data)
+		io.WriteString(w, content)
 	}
-	if err := z.Close(); err != nil {
+	if err := zw.Close(); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func readFile(t *testing.T, name string) string {
+func readTestFile(t *testing.T, path string) string {
 	t.Helper()
-	data, err := os.ReadFile(name)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return string(data)
 }
 
-func messyBook(encryption string) map[string]string {
+func messyBookFiles(encryptionXML string) map[string]string {
 	files := map[string]string{
 		"META-INF/container.xml": `<container><rootfiles><rootfile full-path="O/b.opf"/></rootfiles></container>`,
-		"O/b.opf": `<package><metadata><title>Deneme: Kitap</title><language>tr</language></metadata><manifest>
+		"O/b.opf": `<package><metadata><title>Sample: Book</title><language>en</language></metadata><manifest>
 <item id="a" href="a.html" media-type="application/xhtml+xml"/><item id="c" href="c.html" media-type="application/xhtml+xml"/>
 <item id="s" href="s.css" media-type="text/css"/></manifest><spine><itemref idref="c"/><itemref idref="a"/></spine></package>`,
 		"O/s.css":  `.it{font-style:italic} .dc{float:left;font-weight:bold} .ep{margin:1em 2em;font-style:italic}`,
-		"O/c.html": `<html><body><p>Telif hakkı</p></body></html>`,
-		"O/a.html": `<html><head><title/></head><body><div class="ep"><p>Özdeyiş</p></div><h2>İLK</h2>
-<p><a id="p1"/><span class="dc">B</span>ir <span class="it">eğik</span> söz<a href="#n1">1</a></p>
-<p class="extract">Yeni sahne</p><aside id="n1"><p><a href="#x">1</a> Not metni</p></aside></body></html>`,
+		"O/c.html": `<html><body><p>Copyright notice</p></body></html>`,
+		"O/a.html": `<html><head><title/></head><body><div class="ep"><p>Epigraph</p></div><h2>FIRST</h2>
+<p><a id="p1"/><span class="dc">A</span>n <span class="it">italic</span> word<a href="#n1">1</a></p>
+<p class="extract">New scene</p><aside id="n1"><p><a href="#x">1</a> Footnote text</p></aside></body></html>`,
 	}
-	if encryption != "" {
-		files["META-INF/encryption.xml"] = encryption
+	if encryptionXML != "" {
+		files["META-INF/encryption.xml"] = encryptionXML
 	}
 	return files
 }
 
 func TestUnpackMessy(t *testing.T) {
 	dir := t.TempDir()
-	in, out := filepath.Join(dir, "m.epub"), filepath.Join(dir, "m")
-	writeZip(t, in, messyBook(""))
+	inPath := filepath.Join(dir, "m.epub")
+	outDir := filepath.Join(dir, "m")
+
+	writeTestZip(t, inPath, messyBookFiles(""))
 	opt := Options{Map: map[string]string{"extract": "break"}}
-	if err := Unpack(in, out, opt); err != nil {
+
+	if err := Unpack(inPath, outDir, opt); err != nil {
 		t.Fatal(err)
 	}
-	got := readFile(t, filepath.Join(out, "book.md"))
-	want := "## İLK\n\n::: epigraph\n\nÖzdeyiş\n\n:::\n\nBir _eğik_ söz[^1]\n\n* * *\n\nYeni sahne\n\nTelif"
-	want = strings.TrimSuffix(want, "\n\nTelif")
-	if !strings.Contains(got, want) || !strings.Contains(got, "[^1]: Not metni") {
-		t.Errorf("beklenmeyen çıktı:\n%s", got)
+
+	got := readTestFile(t, filepath.Join(outDir, "book.md"))
+	want := "## FIRST\n\n::: epigraph\n\nEpigraph\n\n:::\n\nAn _italic_ word[^1]\n\n* * *\n\nNew scene"
+
+	if !strings.Contains(got, want) || !strings.Contains(got, "[^1]: Footnote text") {
+		t.Errorf("unexpected unpack output:\n%s", got)
 	}
-	if Unpack(in, out, opt) == nil {
-		t.Error("var olan book.md ezilmemeli")
+	if Unpack(inPath, outDir, opt) == nil {
+		t.Error("existing book.md should not be overwritten")
 	}
 }
 
 func TestDRMRejected(t *testing.T) {
-	in := filepath.Join(t.TempDir(), "d.epub")
-	writeZip(t, in, messyBook(`<encryption><EncryptedData><EncryptionMethod Algorithm="aes"/></EncryptedData></encryption>`))
-	if _, err := OpenBook(in); err == nil {
-		t.Error("DRM reddedilmeli")
+	inPath := filepath.Join(t.TempDir(), "d.epub")
+	writeTestZip(t, inPath, messyBookFiles(`<encryption><EncryptedData><EncryptionMethod Algorithm="aes"/></EncryptedData></encryption>`))
+
+	if _, err := OpenBook(inPath); err == nil {
+		t.Error("DRM-protected EPUB should be rejected")
 	}
 }
 
-func noiseJPEG(t *testing.T) []byte {
+func generateNoiseJPEG(t *testing.T) []byte {
 	t.Helper()
 	img := image.NewGray(image.Rect(0, 0, 64, 64))
 	for i := range img.Pix {
 		img.Pix[i] = uint8(rand.IntN(256))
 	}
-	var b bytes.Buffer
-	if err := jpeg.Encode(&b, img, &jpeg.Options{Quality: 100}); err != nil {
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 100}); err != nil {
 		t.Fatal(err)
 	}
-	return b.Bytes()
+	return buf.Bytes()
 }
 
 func TestRecompress(t *testing.T) {
-	data := noiseJPEG(t)
+	data := generateNoiseJPEG(t)
 	small, ok := recompressJPEG(data, 50)
 	if !ok || len(small) >= len(data) {
-		t.Fatal("küçülmeliydi")
+		t.Fatal("expected recompressed JPEG to be smaller")
 	}
-	icc := append([]byte{0xff, 0xd8, 0xff, 0xe2, 0, 14}, "ICC_PROFILE\x00"...)
-	out, ok := recompressJPEG(append(icc, data[2:]...), 50)
-	if !ok || !bytes.HasPrefix(out, icc) {
-		t.Fatal("renk profili korunmalı")
+
+	iccSegment := append([]byte{0xff, 0xd8, 0xff, 0xe2, 0, 14}, "ICC_PROFILE\x00"...)
+	out, ok := recompressJPEG(append(iccSegment, data[2:]...), 50)
+	if !ok || !bytes.HasPrefix(out, iccSegment) {
+		t.Fatal("ICC color profile should be preserved")
 	}
 	if _, err := jpeg.Decode(bytes.NewReader(out)); err != nil {
 		t.Fatal(err)
@@ -176,45 +195,51 @@ func TestRecompress(t *testing.T) {
 func TestPack(t *testing.T) {
 	t.Setenv("SOURCE_DATE_EPOCH", "0")
 	dir := t.TempDir()
-	src := filepath.Join(dir, "kitap")
-	os.MkdirAll(filepath.Join(src, "images"), 0o755)
-	os.MkdirAll(filepath.Join(src, "fonts"), 0o755)
-	os.WriteFile(filepath.Join(src, "images/k.jpg"), noiseJPEG(t), 0o644)
-	os.WriteFile(filepath.Join(src, "fonts/X-BoldIt.otf"), []byte("font"), 0o644)
-	md := "---\ntitle: Ad & Soyad\nlanguage: tr\ncover: images/k.jpg\n---\n\n# Kısım\n\n" + sample + "[^1]: Not.\n"
-	os.WriteFile(filepath.Join(src, "book.md"), []byte(md), 0o644)
+	srcDir := filepath.Join(dir, "book")
 
-	first, second := filepath.Join(dir, "1.epub"), filepath.Join(dir, "2.epub")
-	for _, out := range []string{first, second} {
-		if err := Pack(src, out, PackOptions{}); err != nil {
+	os.MkdirAll(filepath.Join(srcDir, "images"), 0o755)
+	os.MkdirAll(filepath.Join(srcDir, "fonts"), 0o755)
+	os.WriteFile(filepath.Join(srcDir, "images/k.jpg"), generateNoiseJPEG(t), 0o644)
+	os.WriteFile(filepath.Join(srcDir, "fonts/X-BoldIt.otf"), []byte("font"), 0o644)
+
+	mdContent := "---\ntitle: First & Last\nlanguage: en\ncover: images/k.jpg\n---\n\n# Part\n\n" + sampleMarkdown + "[^1]: Note.\n"
+	os.WriteFile(filepath.Join(srcDir, "book.md"), []byte(mdContent), 0o644)
+
+	firstEPUB := filepath.Join(dir, "1.epub")
+	secondEPUB := filepath.Join(dir, "2.epub")
+	for _, outPath := range []string{firstEPUB, secondEPUB} {
+		if err := Pack(srcDir, outPath, PackOptions{}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if readFile(t, first) != readFile(t, second) {
-		t.Error("çıktı tekrarlanabilir değil")
+	if readTestFile(t, firstEPUB) != readTestFile(t, secondEPUB) {
+		t.Error("packed EPUB output is not reproducible")
 	}
 
-	z, err := zip.OpenReader(first)
+	zr, err := zip.OpenReader(firstEPUB)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer z.Close()
-	if f := z.File[0]; f.Name != "mimetype" || f.Method != zip.Store {
-		t.Error("mimetype ilk ve sıkıştırmasız olmalı")
+	defer zr.Close()
+
+	if first := zr.File[0]; first.Name != "mimetype" || first.Method != zip.Store {
+		t.Error("mimetype must be the first archive entry and stored uncompressed")
 	}
-	files := map[string]string{}
-	for _, f := range z.File {
+
+	archivedFiles := map[string]string{}
+	for _, f := range zr.File {
 		r, err := f.Open()
 		if err != nil {
 			t.Fatal(err)
 		}
 		data, _ := io.ReadAll(r)
 		r.Close()
-		files[f.Name] = string(data)
+		archivedFiles[f.Name] = string(data)
+
 		if strings.HasSuffix(f.Name, ".xhtml") || strings.HasSuffix(f.Name, ".opf") || strings.HasSuffix(f.Name, ".ncx") {
-			d := xml.NewDecoder(bytes.NewReader(data))
+			decoder := xml.NewDecoder(bytes.NewReader(data))
 			for {
-				if _, err := d.Token(); err == io.EOF {
+				if _, err := decoder.Token(); err == io.EOF {
 					break
 				} else if err != nil {
 					t.Fatalf("%s: %v", f.Name, err)
@@ -222,38 +247,50 @@ func TestPack(t *testing.T) {
 			}
 		}
 	}
-	for _, n := range []string{"OEBPS/content.opf", "OEBPS/text/cover.xhtml", "OEBPS/text/toc.xhtml", "OEBPS/styles/style.css", "OEBPS/images/k.jpg", "OEBPS/fonts/X-BoldIt.otf"} {
-		if _, ok := files[n]; !ok {
-			t.Errorf("eksik dosya: %s", n)
+
+	requiredFiles := []string{
+		"OEBPS/content.opf",
+		"OEBPS/text/cover.xhtml",
+		"OEBPS/text/toc.xhtml",
+		"OEBPS/styles/style.css",
+		"OEBPS/images/k.jpg",
+		"OEBPS/fonts/X-BoldIt.otf",
+	}
+	for _, name := range requiredFiles {
+		if _, ok := archivedFiles[name]; !ok {
+			t.Errorf("missing expected file: %s", name)
 		}
 	}
-	if !strings.Contains(files["OEBPS/text/toc.xhtml"], "<ol>\n<li><a href=\"cover.xhtml\">Ad &amp; Soyad</a></li>") {
-		t.Error("ilk girdi kitap adı olmalı:\n" + files["OEBPS/text/toc.xhtml"])
+
+	if !strings.Contains(archivedFiles["OEBPS/text/toc.xhtml"], "<ol>\n<li><a href=\"cover.xhtml\">First &amp; Last</a></li>") {
+		t.Error("first TOC entry should be the book title:\n" + archivedFiles["OEBPS/text/toc.xhtml"])
 	}
-	if !strings.Contains(files["OEBPS/styles/style.css"], "font-weight: bold; font-style: italic") {
-		t.Error("font kuralı eksik")
+	if !strings.Contains(archivedFiles["OEBPS/styles/style.css"], "font-weight: bold; font-style: italic") {
+		t.Error("expected bold italic @font-face rule in style.css")
 	}
 }
 
 func TestBackMatter(t *testing.T) {
-	d := parseMD("## Harita\n\n# Kısım\n\n## 1\n\n## Sondeyiş\n\n## İsimler\n")
-	promoteBackMatter(d.Blocks, "tr")
-	var got []int
-	for _, b := range d.Blocks {
-		got = append(got, b.Level)
+	doc := parseMD("## Map\n\n# Part\n\n## 1\n\n## Epilogue\n\n## Index\n")
+	promoteBackMatter(doc.Blocks, "en")
+
+	var levels []int
+	for _, block := range doc.Blocks {
+		levels = append(levels, block.Level)
 	}
-	if want := []int{2, 1, 2, 1, 1}; !slices.Equal(got, want) {
-		t.Errorf("seviyeler %v, beklenen %v", got, want)
+	want := []int{2, 1, 2, 1, 1}
+	if !slices.Equal(levels, want) {
+		t.Errorf("heading levels %v, expected %v", levels, want)
 	}
 }
 
 func FuzzParseMD(f *testing.F) {
-	f.Add(sample)
+	f.Add(sampleMarkdown)
 	f.Add("---\n:::\n[^a]: [^a]\n# [^a]\n| _ |\n")
 	f.Fuzz(func(t *testing.T, s string) {
-		d := parseMD(s)
-		newPacker(d).chapters()
-		var b strings.Builder
-		writeBlocks(&b, d.Blocks)
+		doc := parseMD(s)
+		newPacker(doc).chapters()
+		var builder strings.Builder
+		writeBlocks(&builder, doc.Blocks)
 	})
 }

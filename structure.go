@@ -1,4 +1,4 @@
-// structure.go: bölüm başlıkları ve kitap dışı sayfalar.
+// structure.go: Chapter heading detection, non-book page filtering, and back-matter promotion.
 package main
 
 import (
@@ -10,209 +10,273 @@ import (
 	"unicode/utf8"
 )
 
-func lower(s, lang string) string {
+func lowerForLang(s, lang string) string {
 	if strings.HasPrefix(lang, "tr") {
 		return strings.ToLowerSpecial(unicode.TurkishCase, s)
 	}
 	return strings.ToLower(s)
 }
 
-var foldTR = strings.NewReplacer("ı", "i", "ğ", "g", "ü", "u", "ş", "s", "ö", "o", "ç", "c", "â", "a", "î", "i", "\u0307", "")
+var foldTR = strings.NewReplacer(
+	"ı", "i",
+	"ğ", "g",
+	"ü", "u",
+	"ş", "s",
+	"ö", "o",
+	"ç", "c",
+	"â", "a",
+	"î", "i",
+	"\u0307", "",
+)
 
-// key karşılaştırma için yalnız harf ve rakamları bırakır.
-func key(s, lang string) string {
+// normalizeKey strips punctuation/whitespace and folds Turkish characters for fuzzy matching.
+func normalizeKey(s, lang string) string {
+	folded := foldTR.Replace(lowerForLang(s, lang))
 	return strings.Map(func(r rune) rune {
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
 			return r
 		}
 		return -1
-	}, foldTR.Replace(lower(s, lang)))
+	}, folded)
 }
 
-// retitle başlık metnini değiştirir, dipnot atıflarını korur.
-func retitle(h *Block, title string) {
-	runs := []Run{{Text: title}}
-	for _, r := range h.Runs {
-		if r.Note != "" {
-			runs = append(runs, r)
+// retitle replaces a heading block's text while preserving any footnote references attached to it.
+func retitle(heading *Block, newTitle string) {
+	runs := []Run{{Text: newTitle}}
+	for _, run := range heading.Runs {
+		if run.Note != "" {
+			runs = append(runs, run)
 		}
 	}
-	h.Runs = runs
+	heading.Runs = runs
 }
 
-func textLen(bs []Block) (n int) {
-	for _, b := range bs {
-		if b.Kind == "p" || b.Kind == "li" {
-			n += utf8.RuneCountInString(plain(b.Runs))
+func textRuneCount(blocks []Block) int {
+	total := 0
+	for _, block := range blocks {
+		if block.Kind == "p" || block.Kind == "li" {
+			total += utf8.RuneCountInString(plainText(block.Runs))
 		}
 	}
-	return
+	return total
 }
 
-// sectionHeading dosyanın başlığını belirler ve en başa taşır.
-func (u *unpacker) sectionHeading(bs []Block, label string) []Block {
+// sectionHeading determines the main heading of a spine file, normalizes heading levels,
+// merges consecutive split headings, and moves the heading to the top when appropriate.
+func (u *unpacker) sectionHeading(blocks []Block, tocLabel string) []Block {
 	lang := u.book.Meta["language"]
-	short := textLen(bs) < 200
-	at := slices.IndexFunc(bs, func(b Block) bool { return b.Kind == "h" })
-	hasH1 := false
-	for i := range bs {
-		if bs[i].Kind != "h" {
+	isShortPage := textRuneCount(blocks) < 200
+	firstHeadingIdx := slices.IndexFunc(blocks, func(b Block) bool { return b.Kind == "h" })
+
+	// Step 1: Normalize heading levels across the file
+	seenH1 := false
+	for i := range blocks {
+		if blocks[i].Kind != "h" {
 			continue
 		}
 		switch {
-		case bs[i].Level == -1:
-			bs[i].Level = 1
-		case bs[i].Level == 1 && short:
-		case bs[i].Level <= 2:
-			hasH1 = hasH1 || bs[i].Level == 1
-			if bs[i].Level == 2 && hasH1 {
-				bs[i].Level = 3
+		case blocks[i].Level == -1:
+			// Explicitly marked part headings (e.g. class="part") become H1
+			blocks[i].Level = 1
+		case blocks[i].Level == 1 && isShortPage:
+			// Short standalone pages (like part dividers) keep H1
+		case blocks[i].Level <= 2:
+			seenH1 = seenH1 || blocks[i].Level == 1
+			if blocks[i].Level == 2 && seenH1 {
+				blocks[i].Level = 3
 			} else {
-				bs[i].Level = 2
+				blocks[i].Level = 2
 			}
 		default:
-			bs[i].Level = 3
+			blocks[i].Level = 3
 		}
 	}
-	if at < 0 { // başlık etiketi yok: içindekiler etiketi ya da büyük punto
-		find := func(ok func(Block) bool) int {
-			for i, b := range bs {
-				if b.Kind == "p" {
-					if n := utf8.RuneCountInString(plain(b.Runs)); n > 0 && n <= 80 && ok(b) {
-						return i
-					}
-					return -1
+
+	// Step 2: If no HTML heading tags exist, try promoting the opening paragraph or using the TOC label
+	if firstHeadingIdx < 0 {
+		findCandidate := func(matchFn func(Block) bool) int {
+			for i, block := range blocks {
+				if block.Kind != "p" {
+					continue
 				}
+				length := utf8.RuneCountInString(plainText(block.Runs))
+				if length > 0 && length <= 80 && matchFn(block) {
+					return i
+				}
+				return -1
 			}
 			return -1
 		}
-		i := find(func(b Block) bool { return label != "" && key(plain(b.Runs), lang) == key(label, lang) })
-		if i < 0 {
-			i = find(func(b Block) bool { return b.Size >= 1.4 })
+
+		// Prefer a paragraph matching the TOC label; otherwise look for large text (>= 1.4em)
+		candidateIdx := findCandidate(func(b Block) bool {
+			return tocLabel != "" && normalizeKey(plainText(b.Runs), lang) == normalizeKey(tocLabel, lang)
+		})
+		if candidateIdx < 0 {
+			candidateIdx = findCandidate(func(b Block) bool { return b.Size >= 1.4 })
 		}
+
 		switch {
-		case i >= 0:
+		case candidateIdx >= 0:
 			level := 2
-			if short && label != "" {
+			if isShortPage && tocLabel != "" {
 				level = 1
 			}
-			bs[i] = Block{Kind: "h", Level: level, Runs: []Run{{Text: plain(bs[i].Runs)}}}
-			at = i
-		case label != "" && textLen(bs) > 0:
-			bs = slices.Insert(bs, 0, Block{Kind: "h", Level: 2, Runs: []Run{{Text: label}}})
-			return bs
+			blocks[candidateIdx] = Block{
+				Kind:  "h",
+				Level: level,
+				Runs:  []Run{{Text: plainText(blocks[candidateIdx].Runs)}},
+			}
+			firstHeadingIdx = candidateIdx
+
+		case tocLabel != "" && textRuneCount(blocks) > 0:
+			// Inject a synthetic heading from the TOC label
+			synthetic := Block{Kind: "h", Level: 2, Runs: []Run{{Text: tocLabel}}}
+			return slices.Insert(blocks, 0, synthetic)
+
 		default:
-			return bs
+			return blocks
 		}
 	}
-	h := bs[at]
-	h.Wrap = ""
-	// Bitişik başlıklar ("1" + "Ad") birleşir.
-	end := at + 1
-	for end < len(bs) && bs[end].Kind == "h" && bs[end].Level == h.Level {
-		joined := plain(h.Runs) + " " + plain(bs[end].Runs)
-		h.Runs = slices.Concat(h.Runs, bs[end].Runs)
-		retitle(&h, joined)
-		end++
+
+	// Step 3: Merge consecutive headings of the same level (e.g., "Chapter 1" + "The Beginning")
+	heading := blocks[firstHeadingIdx]
+	heading.Wrap = ""
+
+	mergeEndIdx := firstHeadingIdx + 1
+	for mergeEndIdx < len(blocks) && blocks[mergeEndIdx].Kind == "h" && blocks[mergeEndIdx].Level == heading.Level {
+		joinedTitle := plainText(heading.Runs) + " " + plainText(blocks[mergeEndIdx].Runs)
+		heading.Runs = slices.Concat(heading.Runs, blocks[mergeEndIdx].Runs)
+		retitle(&heading, joinedTitle)
+		mergeEndIdx++
 	}
-	if label != "" && key(label, lang) == key(plain(h.Runs), lang) {
-		retitle(&h, label)
+
+	// Use exact TOC casing/wording if the normalized keys match
+	if tocLabel != "" && normalizeKey(tocLabel, lang) == normalizeKey(plainText(heading.Runs), lang) {
+		retitle(&heading, tocLabel)
 	}
-	// Öncesinde yalnız süs/epigraf varsa başlık en üste çıkar.
-	for _, b := range bs[:at] {
-		if b.Kind == "p" && b.Wrap == "" {
-			return slices.Replace(bs, at, end, h)
+
+	// Only hoist the heading to the top if everything before it is decorative or wrapped (e.g., an epigraph)
+	for _, prior := range blocks[:firstHeadingIdx] {
+		if prior.Kind == "p" && prior.Wrap == "" {
+			return slices.Replace(blocks, firstHeadingIdx, mergeEndIdx, heading)
 		}
 	}
-	rest := slices.Concat(bs[:at], bs[end:])
-	return slices.Insert(rest, 0, h)
+
+	remaining := slices.Concat(blocks[:firstHeadingIdx], blocks[mergeEndIdx:])
+	return slices.Insert(remaining, 0, heading)
 }
 
+// Patterns recognize both English and Turkish non-book pages (TOC, copyright, title pages, author bios).
 var (
 	junkFileRe = regexp.MustCompile(`^(toc|nav|contents|icindekiler|copyright|kunye|title|titlepage|halftitle|ickapak)\d*$|aboutthe(author|publisher)|about_the_(author|publisher)|otherbooks|alsoby|_(cop|toc|tp|adc|ath)_`)
 	junkHeadRe = regexp.MustCompile(`^(contents|tableofcontents|icindekiler|copyright|titlepage|abouttheauthor|aboutthepublisher|alsoby.*|otherbooks.*|bythesameauthor|booksby.*|yazarhakkinda|yazarindiger.*|kunye)$`)
 )
 
-// junk, sayfanın kitap metni olmadığını düşündüren nedeni döndürür.
-func (u *unpacker) junk(file, label string, bs []Block) string {
+// nonBookReason returns a short reason if the page looks like front/back boilerplate
+// (TOC, copyright, title page, author bio), or "" if it should be kept.
+func (u *unpacker) nonBookReason(filePath, tocLabel string, blocks []Block) string {
 	lang := u.book.Meta["language"]
-	base := foldTR.Replace(lower(strings.TrimSuffix(path.Base(file), path.Ext(file)), "tr"))
-	if junkFileRe.MatchString(base) {
-		return "dosya adı"
+	baseName := path.Base(filePath)
+	stem := strings.TrimSuffix(baseName, path.Ext(baseName))
+	normalizedStem := foldTR.Replace(lowerForLang(stem, "tr"))
+
+	if junkFileRe.MatchString(normalizedStem) {
+		return "filename"
 	}
-	head := label
-	if len(bs) > 0 && bs[0].Kind == "h" {
-		head = plain(bs[0].Runs)
+
+	headingText := tocLabel
+	if len(blocks) > 0 && blocks[0].Kind == "h" {
+		headingText = plainText(blocks[0].Runs)
 	}
-	if junkHeadRe.MatchString(key(head, lang)) {
-		return "başlık"
+	if junkHeadRe.MatchString(normalizeKey(headingText, lang)) {
+		return "heading"
 	}
-	// Yalnız kitap adı/yazardan oluşan sayfa: iç kapak.
-	known := map[string]bool{}
-	for _, f := range strings.Fields(u.book.Meta["title"] + " " + u.book.Meta["author"]) {
-		known[key(f, lang)] = true
+
+	// Check if the entire page consists solely of words from the book's title and author (half-title page)
+	knownWords := map[string]bool{}
+	for _, word := range strings.Fields(u.book.Meta["title"] + " " + u.book.Meta["author"]) {
+		knownWords[normalizeKey(word, lang)] = true
 	}
-	words := 0
-	for _, b := range bs {
-		if b.Kind == "table" {
+
+	wordCount := 0
+	for _, block := range blocks {
+		if block.Kind == "table" {
 			return ""
 		}
-		for _, f := range strings.Fields(plain(b.Runs)) {
-			if !known[key(f, lang)] {
+		for _, word := range strings.Fields(plainText(block.Runs)) {
+			if !knownWords[normalizeKey(word, lang)] {
 				return ""
 			}
-			words++
+			wordCount++
 		}
 	}
-	if words > 0 && words < 20 {
-		return "iç kapak"
+
+	if wordCount > 0 && wordCount < 20 {
+		return "title page"
 	}
 	return ""
 }
 
-func dropEdgeBreaks(bs []Block) []Block {
-	edge := func(b Block) bool { return b.Kind != "p" && b.Kind != "li" && b.Kind != "table" }
+// dropEdgeBreaks removes redundant scene breaks at the start/end of sections,
+// adjacent to non-paragraph blocks, or between consecutive blocks of the same wrapper.
+func dropEdgeBreaks(blocks []Block) []Block {
+	isStructuralEdge := func(b Block) bool {
+		return b.Kind != "p" && b.Kind != "li" && b.Kind != "table"
+	}
+
 	var out []Block
-	for i, b := range bs {
-		if b.Kind == "break" {
-			if len(out) == 0 || edge(out[len(out)-1]) {
+	for i, block := range blocks {
+		if block.Kind == "break" {
+			if len(out) == 0 || isStructuralEdge(out[len(out)-1]) {
 				continue
 			}
-			j := i + 1
-			for j < len(bs) && bs[j].Kind == "break" {
-				j++
+
+			nextIdx := i + 1
+			for nextIdx < len(blocks) && blocks[nextIdx].Kind == "break" {
+				nextIdx++
 			}
-			if j == len(bs) || edge(bs[j]) || (out[len(out)-1].Wrap != "" && out[len(out)-1].Wrap == bs[j].Wrap) {
+
+			prevBlock := out[len(out)-1]
+			atEnd := nextIdx == len(blocks)
+			nextIsEdge := !atEnd && isStructuralEdge(blocks[nextIdx])
+			sameNonEmptyWrap := !atEnd && prevBlock.Wrap != "" && prevBlock.Wrap == blocks[nextIdx].Wrap
+
+			if atEnd || nextIsEdge || sameNonEmptyWrap {
 				continue
 			}
 		}
-		out = append(out, b)
+		out = append(out, block)
 	}
 	return out
 }
 
+// Matches both English and Turkish back-matter section titles.
 var backMatterRe = regexp.MustCompile(`^(sondeyis|sonsoz|epilog|epilogue|ek|ekler|afterword|appendix.*|glossary|sozluk|arsarcanum|tesekkur|acknowledge?ments?)$`)
 
-// promoteBackMatter, son kısımdan sonraki sondeyiş/ek bölümlerini üst düzeye
-// çıkarır; yoksa içindekilerde son kısmın altında görünürler.
-func promoteBackMatter(bs []Block, lang string) {
-	last := -1
-	for i, b := range bs {
-		if b.Kind == "h" && b.Level == 1 {
-			last = i
+// promoteBackMatter elevates back-matter chapters (epilogue, appendix, acknowledgments, etc.)
+// after the final H1 part to top-level H1 so they don't appear nested under the last part in the TOC.
+func promoteBackMatter(blocks []Block, lang string) {
+	lastH1Idx := -1
+	for i, block := range blocks {
+		if block.Kind == "h" && block.Level == 1 {
+			lastH1Idx = i
 		}
 	}
-	if last < 0 {
+	if lastH1Idx < 0 {
 		return
 	}
-	back := false
-	for i := last + 1; i < len(bs); i++ {
-		if bs[i].Kind != "h" || bs[i].Level != 2 {
+
+	inBackMatter := false
+	for i := lastH1Idx + 1; i < len(blocks); i++ {
+		if blocks[i].Kind != "h" || blocks[i].Level != 2 {
 			continue
 		}
-		back = back || backMatterRe.MatchString(key(plain(bs[i].Runs), lang))
-		if back {
-			bs[i].Level = 1
+		if backMatterRe.MatchString(normalizeKey(plainText(blocks[i].Runs), lang)) {
+			inBackMatter = true
+		}
+		if inBackMatter {
+			blocks[i].Level = 1
 		}
 	}
 }

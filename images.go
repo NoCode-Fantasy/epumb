@@ -1,4 +1,4 @@
-// images.go: resim küçültme ve sıkıştırma yöntemi seçimi.
+// images.go: JPEG recompression and zip compression method selection.
 package main
 
 import (
@@ -11,17 +11,17 @@ import (
 	"slices"
 )
 
-const maxPixels = 50_000_000
+const maxImagePixels = 50_000_000
 
-// bestMethod, deflate en az %2 kazandırıyorsa onu, yoksa Store seçer.
-// EPUB yalnız bu iki yönteme izin verir.
+// bestMethod selects zip.Deflate if it saves at least 2% over raw size, otherwise zip.Store.
+// EPUB only allows Store and Deflate compression methods.
 func bestMethod(data []byte) uint16 {
 	var buf bytes.Buffer
-	w, err := flate.NewWriter(&buf, flate.BestCompression)
+	writer, err := flate.NewWriter(&buf, flate.BestCompression)
 	if err != nil {
 		return zip.Store
 	}
-	if _, err := w.Write(data); err != nil || w.Close() != nil {
+	if _, err := writer.Write(data); err != nil || writer.Close() != nil {
 		return zip.Store
 	}
 	if buf.Len() < len(data)*98/100 {
@@ -30,71 +30,91 @@ func bestMethod(data []byte) uint16 {
 	return zip.Store
 }
 
-// recompressJPEG kayıplıdır; en az %10 kazanç yoksa özgün dosya korunur.
-// Renk profili (ICC) yeni dosyaya taşınır. EXIF döndürme ya da CMYK varsa
-// dokunmaz (görünüm bozulur).
+// recompressJPEG performs lossy JPEG recompression at the given quality.
+// It keeps the original file if savings are under 10%, or if the image is CMYK,
+// exceeds maxImagePixels, or has EXIF orientation metadata (to avoid rotated output).
+// Any embedded ICC color profile segments are preserved in the recompressed output.
 func recompressJPEG(data []byte, quality int) ([]byte, bool) {
 	cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
-	if err != nil || cfg.ColorModel == color.CMYKModel || cfg.Width*cfg.Height > maxPixels {
+	if err != nil || cfg.ColorModel == color.CMYKModel || cfg.Width*cfg.Height > maxImagePixels {
 		return nil, false
 	}
-	icc, rotated := jpegMeta(data)
+
+	iccProfile, rotated := jpegMeta(data)
 	if rotated {
 		return nil, false
 	}
+
 	img, err := jpeg.Decode(bytes.NewReader(data))
 	if err != nil {
 		return nil, false
 	}
-	var enc bytes.Buffer
-	if err := jpeg.Encode(&enc, img, &jpeg.Options{Quality: quality}); err != nil {
+
+	var encoded bytes.Buffer
+	if err := jpeg.Encode(&encoded, img, &jpeg.Options{Quality: quality}); err != nil {
 		return nil, false
 	}
-	out := slices.Concat(enc.Bytes()[:2], icc, enc.Bytes()[2:]) // SOI, profil, kalanı
+
+	// Re-insert ICC profile right after the 2-byte JPEG SOI marker (0xFF 0xD8)
+	encBytes := encoded.Bytes()
+	out := slices.Concat(encBytes[:2], iccProfile, encBytes[2:])
+
+	//? Only keep recompressed JPEG if it shrinks by at least 10%
 	if len(out) > len(data)*9/10 {
 		return nil, false
 	}
 	return out, true
 }
 
-// jpegMeta ICC profil segmentlerini ve EXIF döndürme bilgisini okur.
-func jpegMeta(d []byte) (icc []byte, rotated bool) {
-	for p := 2; p+4 <= len(d) && d[p] == 0xff && d[p+1] != 0xda; {
-		n := int(binary.BigEndian.Uint16(d[p+2:]))
-		if n < 2 || p+2+n > len(d) {
+// jpegMeta scans JPEG APP markers before Start-Of-Scan (0xFFDA) to extract ICC profile
+// segments (APP2) and check if an EXIF orientation tag (APP1) rotates the image.
+func jpegMeta(data []byte) (icc []byte, rotated bool) {
+	pos := 2 // skip SOI marker
+	for pos+4 <= len(data) && data[pos] == 0xff && data[pos+1] != 0xda {
+		segLen := int(binary.BigEndian.Uint16(data[pos+2:]))
+		if segLen < 2 || pos+2+segLen > len(data) {
 			break
 		}
-		seg := d[p+4 : p+2+n]
-		if d[p+1] == 0xe2 && bytes.HasPrefix(seg, []byte("ICC_PROFILE\x00")) {
-			icc = append(icc, d[p:p+2+n]...)
+
+		marker := data[pos+1]
+		payload := data[pos+4 : pos+2+segLen]
+
+		if marker == 0xe2 && bytes.HasPrefix(payload, []byte("ICC_PROFILE\x00")) {
+			icc = append(icc, data[pos:pos+2+segLen]...)
 		}
-		if d[p+1] == 0xe1 && bytes.HasPrefix(seg, []byte("Exif\x00\x00")) && exifRotated(seg[6:]) {
+		if marker == 0xe1 && bytes.HasPrefix(payload, []byte("Exif\x00\x00")) && exifRotated(payload[6:]) {
 			rotated = true
 		}
-		p += 2 + n
+
+		pos += 2 + segLen
 	}
 	return icc, rotated
 }
 
-func exifRotated(t []byte) bool {
-	if len(t) < 8 {
+// exifRotated checks TIFF IFD0 inside an EXIF payload for Orientation tag (0x0112) > 1.
+func exifRotated(tiff []byte) bool {
+	if len(tiff) < 8 {
 		return false
 	}
-	var bo binary.ByteOrder = binary.BigEndian
-	if t[0] == 'I' {
-		bo = binary.LittleEndian
+
+	var order binary.ByteOrder = binary.BigEndian
+	if tiff[0] == 'I' {
+		order = binary.LittleEndian
 	}
-	off := int(bo.Uint32(t[4:]))
-	if off < 8 || off+2 > len(t) {
+
+	ifdOffset := int(order.Uint32(tiff[4:]))
+	if ifdOffset < 8 || ifdOffset+2 > len(tiff) {
 		return false
 	}
-	for i := range int(bo.Uint16(t[off:])) {
-		e := off + 2 + 12*i
-		if e+12 > len(t) {
+
+	entryCount := int(order.Uint16(tiff[ifdOffset:]))
+	for i := range entryCount {
+		entryPos := ifdOffset + 2 + 12*i
+		if entryPos+12 > len(tiff) {
 			return false
 		}
-		if bo.Uint16(t[e:]) == 0x0112 {
-			return bo.Uint16(t[e+8:]) > 1
+		if order.Uint16(tiff[entryPos:]) == 0x0112 {
+			return order.Uint16(tiff[entryPos+8:]) > 1
 		}
 	}
 	return false

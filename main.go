@@ -11,22 +11,23 @@ import (
 )
 
 const version = "dev"
-const usage = `kullanım:
-  epubmd unpack [seçenekler] kitap.epub [klasör]
-  epubmd pack   [seçenekler] klasör|arşiv.zip [çıktı.epub]
+
+const usage = `usage:
+  epubmd unpack [options] book.epub [output_dir]
+  epubmd pack   [options] dir|archive.zip [output.epub]
   epubmd version
 
-unpack seçenekleri:
-  -map sınıf=eylem,...  break, quote, epigraph, center, right, plain, h1, h2, h3, drop
-  -keep-all             kitap dışı sayılan sayfaları da tut
-  -no-small-images      küçük süs resimlerini atla
-  -fonts                gömülü fontları fonts/ klasörüne çıkar
+unpack options:
+  -map class=action,...  break, quote, epigraph, center, right, plain, h1, h2, h3, drop
+  -keep-all              keep pages normally filtered out as non-book matter
+  -no-small-images       skip small decorative images
+  -fonts                 extract embedded fonts into fonts/ directory
 
-pack seçenekleri:
-  -jpeg-quality N       JPEG'leri N (1-95) kalitesiyle küçült (kayıplı; varsayılan: dokunma)
+pack options:
+  -jpeg-quality N        recompress JPEGs at quality N (1-95, lossy; default: untouched)
 `
 
-var errUsage = errors.New("hatalı kullanım")
+var errUsage = errors.New("invalid usage")
 
 func main() {
 	err := run(os.Args[1:])
@@ -35,28 +36,34 @@ func main() {
 		fmt.Fprintf(os.Stderr, "%v\n\n%s", err, usage)
 		os.Exit(2)
 	case err != nil:
-		fmt.Fprintln(os.Stderr, "hata:", err)
+		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
 	}
 }
 
-// seçenekleri okur, girdi ve çıktı yollarını döndürür (çıktı boş olabilir).
-// Go'nun flag paketi ilk dosya adında durur; "pack kitap -jpeg-quality 75" de
-// çalışsın diye dosya adını kenara alıp kalanını yeniden okutuyoruz.
-func parseArgs(flags *flag.FlagSet, args []string) (input, output string, err error) {
+// parseArgs extracts flags along with 1 or 2 positional paths (input and optional output).
+// Go's standard flag package stops parsing at the first non-flag argument, so we collect
+// positional paths as we encounter them and continue parsing the remaining flags.
+func parseArgs(flags *flag.FlagSet, args []string) (inputPath, outputPath string, err error) {
 	var paths []string
+
 	for len(args) > 0 {
 		if err := flags.Parse(args); err != nil {
 			return "", "", fmt.Errorf("%w: %v", errUsage, err)
 		}
+
 		if args = flags.Args(); len(args) > 0 {
 			paths, args = append(paths, args[0]), args[1:]
 		}
 	}
+
+	//? Require at least an input path and at most input + output
 	if len(paths) < 1 || len(paths) > 2 {
 		return "", "", errUsage
 	}
-	paths = append(paths, "") // çıktı verilmediyse paths[1] boş kalsın
+
+	// Pad with an empty string when no output path was provided
+	paths = append(paths, "")
 	return paths[0], paths[1], nil
 }
 
@@ -64,6 +71,7 @@ func run(args []string) error {
 	if len(args) == 0 {
 		return errUsage
 	}
+
 	command := args[0]
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
@@ -78,52 +86,76 @@ func run(args []string) error {
 		return nil
 
 	case "unpack":
-		options := Options{Map: map[string]string{}}
-		classMap := flags.String("map", "", "")
-		flags.BoolVar(&options.KeepAll, "keep-all", false, "")
-		flags.BoolVar(&options.NoSmall, "no-small-images", false, "")
-		flags.BoolVar(&options.Fonts, "fonts", false, "")
-		input, output, err := parseArgs(flags, args[1:])
-		if err != nil {
-			return err
-		}
-		// "extract=break,poem=quote" biçimindeki -map değeri
-		for _, pair := range strings.Split(*classMap, ",") {
-			if pair == "" {
-				continue
-			}
-			class, action, found := strings.Cut(pair, "=")
-			if !found || !actions[action] {
-				return fmt.Errorf("%w: geçersiz -map girdisi %q", errUsage, pair)
-			}
-			options.Map[class] = action
-		}
-		if output == "" { // kitap.epub -> kitap
-			output = strings.TrimSuffix(input, filepath.Ext(input))
-			if output == input { // uzantısız girdi: dosyayla çakışmasın
-				output += "_md"
-			}
-		}
-		return Unpack(input, output, options)
+		return runUnpack(flags, args[1:])
 
 	case "pack":
-		var options PackOptions
-		flags.IntVar(&options.JPEGQuality, "jpeg-quality", 0, "")
-		input, output, err := parseArgs(flags, args[1:])
+		return runPack(flags, args[1:])
+	}
+
+	return fmt.Errorf("%w: unknown command %q", errUsage, command)
+}
+
+func runUnpack(flags *flag.FlagSet, args []string) error {
+	options := Options{
+		Map: map[string]string{},
+	}
+
+	classMapFlag := flags.String("map", "", "")
+	flags.BoolVar(&options.KeepAll, "keep-all", false, "")
+	flags.BoolVar(&options.NoSmall, "no-small-images", false, "")
+	flags.BoolVar(&options.Fonts, "fonts", false, "")
+
+	inputPath, outputDir, err := parseArgs(flags, args)
+	if err != nil {
+		return err
+	}
+
+	// Parse "-map extract=break,poem=quote" pairs into the action map
+	for pair := range strings.SplitSeq(*classMapFlag, ",") {
+		if pair == "" {
+			continue
+		}
+		className, action, found := strings.Cut(pair, "=")
+		if !found || !validActions[action] {
+			return fmt.Errorf("%w: invalid -map entry %q", errUsage, pair)
+		}
+		options.Map[className] = action
+	}
+
+	// Default output directory: "book.epub" -> "book"
+	if outputDir == "" {
+		outputDir = strings.TrimSuffix(inputPath, filepath.Ext(inputPath))
+		//? Avoid colliding with an extensionless input file
+		if outputDir == inputPath {
+			outputDir += "_md"
+		}
+	}
+
+	return Unpack(inputPath, outputDir, options)
+}
+
+func runPack(flags *flag.FlagSet, args []string) error {
+	var options PackOptions
+	flags.IntVar(&options.JPEGQuality, "jpeg-quality", 0, "")
+
+	inputPath, outputPath, err := parseArgs(flags, args)
+	if err != nil {
+		return err
+	}
+
+	//? Quality 0 means disabled; otherwise must be in [1, 95]
+	if options.JPEGQuality < 0 || options.JPEGQuality > 95 {
+		return fmt.Errorf("%w: -jpeg-quality must be between 1 and 95", errUsage)
+	}
+
+	// Default output file: "book/" or "book.zip" -> "book.clean.epub"
+	if outputPath == "" {
+		absPath, err := filepath.Abs(inputPath) // inputPath might be "."
 		if err != nil {
 			return err
 		}
-		if options.JPEGQuality < 0 || options.JPEGQuality > 95 {
-			return fmt.Errorf("%w: -jpeg-quality 1-95 arası olmalı", errUsage)
-		}
-		if output == "" { // kitap/ ya da kitap.zip -> kitap.clean.epub
-			fullPath, err := filepath.Abs(input) // input "." olabilir
-			if err != nil {
-				return err
-			}
-			output = strings.TrimSuffix(fullPath, ".zip") + ".clean.epub"
-		}
-		return Pack(input, output, options)
+		outputPath = strings.TrimSuffix(absPath, ".zip") + ".clean.epub"
 	}
-	return fmt.Errorf("%w: bilinmeyen komut %q", errUsage, command)
+
+	return Pack(inputPath, outputPath, options)
 }

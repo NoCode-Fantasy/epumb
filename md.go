@@ -1,4 +1,4 @@
-// md.go: ara format. Blok/satır içi model, yazıcı ve okuyucu.
+// md.go: Intermediate Markdown model (blocks/runs), serializer, and parser.
 package main
 
 import (
@@ -8,209 +8,272 @@ import (
 	"unicode"
 )
 
-// Run, aynı biçime sahip bir metin parçası (ya da satır içi resim/dipnot).
+// Run represents a styled inline text span, line break, inline image, or footnote reference.
 type Run struct {
 	Text              string
 	I, B, U, Sup, Sub bool
 	Img, Note         string
 }
 
-// Block türleri: h, p, li, break, page, img, table.
+// Block represents a document-level Markdown element.
+// Valid Kind values: "h", "p", "li", "break", "page", "img", "table".
 type Block struct {
 	Kind  string
-	Level int    // h
-	Wrap  string // p: "", epigraph, quote, center, right
+	Level int    // heading level (1-3) for "h"
+	Wrap  string // optional container for "p": "", "epigraph", "quote", "center", "right"
 	Runs  []Run
-	Src   string     // img
-	Rows  [][]string // table
+	Src   string     // image path for "img"
+	Rows  [][]string // cell matrix for "table"
 
-	Size float64 // yalnız unpack: font boyutu (em)
+	Size float64 // used only during unpack: font size in em
 }
 
+// Note represents a footnote definition.
 type Note struct {
 	ID   string
 	Runs []Run
 }
 
-func plain(rs []Run) string {
-	var b strings.Builder
-	for _, r := range rs {
-		if r.Text == "\n" {
-			b.WriteByte(' ')
+// Doc is the full parsed representation of a book.md file.
+type Doc struct {
+	Meta   map[string]string
+	Blocks []Block
+	Notes  map[string][]Run
+	Warn   []string
+}
+
+// plainText extracts unformatted text from runs, collapsing line breaks into spaces.
+func plainText(runs []Run) string {
+	var builder strings.Builder
+	for _, run := range runs {
+		if run.Text == "\n" {
+			builder.WriteByte(' ')
 		} else {
-			b.WriteString(r.Text)
+			builder.WriteString(run.Text)
 		}
 	}
-	return strings.Join(strings.Fields(b.String()), " ")
+	return strings.Join(strings.Fields(builder.String()), " ")
 }
 
 func sameStyle(a, b Run) bool {
-	return a.I == b.I && a.B == b.B && a.U == b.U && a.Sup == b.Sup && a.Sub == b.Sub &&
-		a.Img == "" && b.Img == "" && a.Note == "" && b.Note == "" && a.Text != "\n" && b.Text != "\n"
+	return a.I == b.I &&
+		a.B == b.B &&
+		a.U == b.U &&
+		a.Sup == b.Sup &&
+		a.Sub == b.Sub &&
+		a.Img == "" && b.Img == "" &&
+		a.Note == "" && b.Note == "" &&
+		a.Text != "\n" && b.Text != "\n"
 }
 
 var spaceRe = regexp.MustCompile(`[ \t\r\n\f]+`)
 
-// normalize komşu parçaları birleştirir, boşlukları sadeleştirir, uçları kırpar.
-func normalize(rs []Run) []Run {
+// normalize merges adjacent runs with identical styles, collapses whitespace, and trims edges.
+func normalize(runs []Run) []Run {
 	var out []Run
-	for _, r := range rs {
-		if r.Text != "\n" {
-			r.Text = spaceRe.ReplaceAllString(r.Text, " ")
-			if r.Text == "" && r.Img == "" && r.Note == "" {
+
+	for _, run := range runs {
+		if run.Text != "\n" {
+			run.Text = spaceRe.ReplaceAllString(run.Text, " ")
+			if run.Text == "" && run.Img == "" && run.Note == "" {
 				continue
 			}
 		}
-		if n := len(out); n > 0 && sameStyle(out[n-1], r) {
-			out[n-1].Text = spaceRe.ReplaceAllString(out[n-1].Text+r.Text, " ")
+
+		if last := len(out) - 1; last >= 0 && sameStyle(out[last], run) {
+			out[last].Text = spaceRe.ReplaceAllString(out[last].Text+run.Text, " ")
 			continue
 		}
-		out = append(out, r)
+		out = append(out, run)
 	}
-	blank := func(r Run) bool { return r.Img == "" && r.Note == "" && strings.TrimSpace(r.Text) == "" }
-	for len(out) > 0 && blank(out[0]) {
+
+	isBlank := func(r Run) bool {
+		return r.Img == "" && r.Note == "" && strings.TrimSpace(r.Text) == ""
+	}
+
+	// Trim leading and trailing whitespace-only runs
+	for len(out) > 0 && isBlank(out[0]) {
 		out = out[1:]
 	}
-	for len(out) > 0 && blank(out[len(out)-1]) {
+	for len(out) > 0 && isBlank(out[len(out)-1]) {
 		out = out[:len(out)-1]
 	}
+
 	if len(out) > 0 {
 		out[0].Text = strings.TrimLeft(out[0].Text, " ")
 		out[len(out)-1].Text = strings.TrimRight(out[len(out)-1].Text, " ")
 	}
+
+	// Trim spaces immediately adjacent to explicit "\n" line breaks
 	for i := range out {
-		if out[i].Text == "\n" {
-			if i > 0 && out[i-1].Text != "\n" {
-				out[i-1].Text = strings.TrimRight(out[i-1].Text, " ")
-			}
-			if i+1 < len(out) && out[i+1].Text != "\n" {
-				out[i+1].Text = strings.TrimLeft(out[i+1].Text, " ")
-			}
+		if out[i].Text != "\n" {
+			continue
+		}
+		if i > 0 && out[i-1].Text != "\n" {
+			out[i-1].Text = strings.TrimRight(out[i-1].Text, " ")
+		}
+		if i+1 < len(out) && out[i+1].Text != "\n" {
+			out[i+1].Text = strings.TrimLeft(out[i+1].Text, " ")
 		}
 	}
+
 	return out
 }
 
+// escapeText escapes Markdown-significant punctuation so literal characters survive round-trips.
 func escapeText(s string) string {
-	r := []rune(s)
-	var b strings.Builder
-	for i, c := range r {
+	runes := []rune(s)
+	var builder strings.Builder
+
+	for i, ch := range runes {
 		var next rune
-		if i+1 < len(r) {
-			next = r[i+1]
+		if i+1 < len(runes) {
+			next = runes[i+1]
 		}
-		switch {
-		case c == '\\' || c == '*' || c == '_',
-			c == '<' && (next == '/' || unicode.IsLetter(next)),
-			c == '[' && (next == '^' || (i > 0 && r[i-1] == '!')):
-			b.WriteByte('\\')
+
+		needsEscape := ch == '\\' || ch == '*' || ch == '_' ||
+			(ch == '<' && (next == '/' || unicode.IsLetter(next))) ||
+			(ch == '[' && (next == '^' || (i > 0 && runes[i-1] == '!')))
+
+		if needsEscape {
+			builder.WriteByte('\\')
 		}
-		b.WriteRune(c)
+		builder.WriteRune(ch)
 	}
-	return b.String()
+	return builder.String()
 }
 
-// writeAll parçaları önce birleştirmeden sırayla yazar.
-func writeAll(b *strings.Builder, parts ...string) {
-	for _, p := range parts {
-		b.WriteString(p)
+// writeAll writes multiple string parts sequentially without intermediate concatenation.
+func writeAll(builder *strings.Builder, parts ...string) {
+	for _, part := range parts {
+		builder.WriteString(part)
 	}
 }
 
-func inlineMD(rs []Run) string {
-	var b strings.Builder
-	for _, r := range rs {
+// inlineMD serializes a slice of Runs into inline Markdown syntax.
+func inlineMD(runs []Run) string {
+	var builder strings.Builder
+
+	for _, run := range runs {
 		switch {
-		case r.Img != "":
-			fmt.Fprintf(&b, "![](%s)", r.Img)
-		case r.Note != "":
-			fmt.Fprintf(&b, "[^%s]", r.Note)
-		case r.Text == "\n":
-			b.WriteString("\\\n")
+		case run.Img != "":
+			fmt.Fprintf(&builder, "![](%s)", run.Img)
+		case run.Note != "":
+			fmt.Fprintf(&builder, "[^%s]", run.Note)
+		case run.Text == "\n":
+			builder.WriteString("\\\n")
 		default:
-			core := strings.TrimSpace(r.Text)
+			core := strings.TrimSpace(run.Text)
 			if core == "" {
-				b.WriteString(r.Text)
+				builder.WriteString(run.Text)
 				continue
 			}
-			lead := r.Text[:strings.Index(r.Text, core)]
-			trail := r.Text[len(lead)+len(core):]
-			open, close := "", ""
-			for _, m := range []struct {
-				on   bool
-				o, c string
-			}{{r.U, "<u>", "</u>"}, {r.Sup, "<sup>", "</sup>"}, {r.Sub, "<sub>", "</sub>"}, {r.B, "**", "**"}, {r.I, "_", "_"}} {
-				if m.on {
-					open, close = open+m.o, m.c+close
+
+			// Keep surrounding spaces outside formatting markers (e.g. " _word_ ", not "_ word _")
+			lead := run.Text[:strings.Index(run.Text, core)]
+			trail := run.Text[len(lead)+len(core):]
+
+			openTags, closeTags := "", ""
+			markers := []struct {
+				enabled bool
+				open    string
+				close   string
+			}{
+				{run.U, "<u>", "</u>"},
+				{run.Sup, "<sup>", "</sup>"},
+				{run.Sub, "<sub>", "</sub>"},
+				{run.B, "**", "**"},
+				{run.I, "_", "_"},
+			}
+			for _, m := range markers {
+				if m.enabled {
+					openTags = openTags + m.open
+					closeTags = m.close + closeTags
 				}
 			}
-			writeAll(&b, lead, open, escapeText(core), close, trail)
+
+			writeAll(&builder, lead, openTags, escapeText(core), closeTags, trail)
 		}
 	}
-	// Satır kırmadan sonraki satır da blok başlangıcı gibi görünmemeli
-	// (diğer Markdown görüntüleyiciler için).
-	lines := strings.Split(b.String(), "\n")
+
+	// Guard continuation lines after hard line breaks so external Markdown viewers
+	// do not misinterpret them as block-level syntax (e.g. "- dialogue").
+	lines := strings.Split(builder.String(), "\n")
 	for i := 1; i < len(lines); i++ {
-		lines[i] = guard(lines[i])
+		lines[i] = guardBlockStart(lines[i])
 	}
 	return strings.Join(lines, "\n")
 }
 
 var blockStartRe = regexp.MustCompile(`^(#|- |:::|\||---|!\[|\[\^)`)
 
-func guard(s string) string {
-	if blockStartRe.MatchString(s) && !strings.HasPrefix(s, "![](") && !strings.HasPrefix(s, "[^") {
-		return "\\" + s
+func guardBlockStart(line string) string {
+	if blockStartRe.MatchString(line) && !strings.HasPrefix(line, "![](") && !strings.HasPrefix(line, "[^") {
+		return "\\" + line
 	}
-	return s
+	return line
 }
 
-// writeBlocks blokları Markdown'a döker; aynı Wrap'li komşular tek ::: bloğu olur.
-func writeBlocks(b *strings.Builder, blocks []Block) {
-	wrap := ""
-	prev := ""
-	for _, bl := range blocks {
-		if bl.Wrap != wrap {
-			if wrap != "" {
-				b.WriteString(":::\n\n")
+// writeBlocks serializes Blocks into Markdown, grouping adjacent blocks with the same Wrap into one ::: fence.
+func writeBlocks(builder *strings.Builder, blocks []Block) {
+	currentWrap := ""
+	prevKind := ""
+
+	for _, block := range blocks {
+		if block.Wrap != currentWrap {
+			if currentWrap != "" {
+				builder.WriteString(":::\n\n")
 			}
-			if bl.Wrap != "" {
-				fmt.Fprintf(b, "::: %s\n\n", bl.Wrap)
+			if block.Wrap != "" {
+				fmt.Fprintf(builder, "::: %s\n\n", block.Wrap)
 			}
-			wrap, prev = bl.Wrap, ""
+			currentWrap = block.Wrap
+			prevKind = ""
 		}
-		if prev == "li" && bl.Kind != "li" {
-			b.WriteByte('\n')
+
+		// Add a blank line after a list ends before a non-list block
+		if prevKind == "li" && block.Kind != "li" {
+			builder.WriteByte('\n')
 		}
-		switch bl.Kind {
+
+		switch block.Kind {
 		case "h":
-			var notes []Run
-			for _, r := range bl.Runs {
-				if r.Note != "" {
-					notes = append(notes, r)
+			var noteRuns []Run
+			for _, run := range block.Runs {
+				if run.Note != "" {
+					noteRuns = append(noteRuns, run)
 				}
 			}
-			fmt.Fprintf(b, "%s %s%s\n\n", strings.Repeat("#", bl.Level), escapeText(plain(bl.Runs)), inlineMD(notes))
+			hashes := strings.Repeat("#", block.Level)
+			fmt.Fprintf(builder, "%s %s%s\n\n", hashes, escapeText(plainText(block.Runs)), inlineMD(noteRuns))
+
 		case "p":
-			writeAll(b, guard(inlineMD(bl.Runs)), "\n\n")
+			writeAll(builder, guardBlockStart(inlineMD(block.Runs)), "\n\n")
+
 		case "li":
-			writeAll(b, "- ", inlineMD(bl.Runs), "\n")
+			writeAll(builder, "- ", inlineMD(block.Runs), "\n")
+
 		case "break":
-			b.WriteString("* * *\n\n")
+			builder.WriteString("* * *\n\n")
+
 		case "page":
-			b.WriteString("---\n\n")
+			builder.WriteString("---\n\n")
+
 		case "img":
-			fmt.Fprintf(b, "![](%s)\n\n", bl.Src)
+			fmt.Fprintf(builder, "![](%s)\n\n", block.Src)
+
 		case "table":
-			for _, row := range bl.Rows {
-				writeAll(b, "| ", strings.Join(row, " | "), " |\n")
+			for _, row := range block.Rows {
+				writeAll(builder, "| ", strings.Join(row, " | "), " |\n")
 			}
-			b.WriteByte('\n')
+			builder.WriteByte('\n')
 		}
-		prev = bl.Kind
+
+		prevKind = block.Kind
 	}
-	if wrap != "" {
-		b.WriteString(":::\n\n")
+
+	if currentWrap != "" {
+		builder.WriteString(":::\n\n")
 	}
 }
 
@@ -221,203 +284,267 @@ var (
 	headRe    = regexp.MustCompile(`^(#{1,3})\s+(.*)$`)
 )
 
-func parseInline(s string) (rs []Run, unbalanced bool) {
+// parseInline parses inline Markdown formatting into Runs and reports any unclosed markers.
+func parseInline(src string) (runs []Run, unbalanced bool) {
 	var cur Run
 	var text strings.Builder
-	flush := func() {
+
+	flushText := func() {
 		if text.Len() > 0 {
-			r := cur
-			r.Text = text.String()
-			rs = append(rs, r)
+			run := cur
+			run.Text = text.String()
+			runs = append(runs, run)
 			text.Reset()
 		}
 	}
-	tags := []struct {
-		tag  string
-		flag *bool
-		val  bool
-	}{{"<u>", &cur.U, true}, {"</u>", &cur.U, false}, {"<sup>", &cur.Sup, true}, {"</sup>", &cur.Sup, false}, {"<sub>", &cur.Sub, true}, {"</sub>", &cur.Sub, false}}
-	for i := 0; i < len(s); {
-		rest := s[i:]
-		if rest[0] == '\\' && len(rest) > 1 && rest[1] < 128 && (unicode.IsPunct(rune(rest[1])) || unicode.IsSymbol(rune(rest[1]))) {
+
+	htmlTags := []struct {
+		tag   string
+		flag  *bool
+		state bool
+	}{
+		{"<u>", &cur.U, true},
+		{"</u>", &cur.U, false},
+		{"<sup>", &cur.Sup, true},
+		{"</sup>", &cur.Sup, false},
+		{"<sub>", &cur.Sub, true},
+		{"</sub>", &cur.Sub, false},
+	}
+
+	for i := 0; i < len(src); {
+		rest := src[i:]
+
+		// Backslash escape for ASCII punctuation/symbols
+		if rest[0] == '\\' && len(rest) > 1 && rest[1] < 128 &&
+			(unicode.IsPunct(rune(rest[1])) || unicode.IsSymbol(rune(rest[1]))) {
 			text.WriteByte(rest[1])
 			i += 2
 			continue
 		}
+
 		if rest[0] == '\n' {
-			flush()
-			rs = append(rs, Run{Text: "\n"})
+			flushText()
+			runs = append(runs, Run{Text: "\n"})
 			i++
 			continue
 		}
+
 		if strings.HasPrefix(rest, "**") {
-			flush()
+			flushText()
 			cur.B = !cur.B
 			i += 2
 			continue
 		}
+
 		if rest[0] == '*' || rest[0] == '_' {
-			flush()
+			flushText()
 			cur.I = !cur.I
 			i++
 			continue
 		}
-		if m := imgRe.FindStringSubmatch(rest); m != nil {
-			flush()
-			rs = append(rs, Run{Img: m[1]})
-			i += len(m[0])
+
+		if match := imgRe.FindStringSubmatch(rest); match != nil {
+			flushText()
+			runs = append(runs, Run{Img: match[1]})
+			i += len(match[0])
 			continue
 		}
-		if m := noteRefRe.FindStringSubmatch(rest); m != nil {
-			flush()
-			rs = append(rs, Run{Note: m[1]})
-			i += len(m[0])
+
+		if match := noteRefRe.FindStringSubmatch(rest); match != nil {
+			flushText()
+			runs = append(runs, Run{Note: match[1]})
+			i += len(match[0])
 			continue
 		}
-		tagged := false
-		for _, t := range tags {
-			if strings.HasPrefix(rest, t.tag) {
-				flush()
-				*t.flag = t.val
-				i += len(t.tag)
-				tagged = true
+
+		matchedTag := false
+		for _, tag := range htmlTags {
+			if strings.HasPrefix(rest, tag.tag) {
+				flushText()
+				*tag.flag = tag.state
+				i += len(tag.tag)
+				matchedTag = true
 				break
 			}
 		}
-		if !tagged {
+
+		if !matchedTag {
 			text.WriteByte(rest[0])
 			i++
 		}
 	}
-	flush()
-	return rs, cur.I || cur.B || cur.U || cur.Sup || cur.Sub
+
+	flushText()
+	unbalanced = cur.I || cur.B || cur.U || cur.Sup || cur.Sub
+	return runs, unbalanced
 }
 
-type Doc struct {
-	Meta   map[string]string
-	Blocks []Block
-	Notes  map[string][]Run
-	Warn   []string
+// hardBreak reports whether a line ends with an odd number of trailing backslashes.
+func hardBreak(line string) bool {
+	trailingSlashes := len(line) - len(strings.TrimRight(line, `\`))
+	return trailingSlashes%2 == 1
 }
 
-// hardBreak: satır tek sayıda \ ile bitiyorsa satır kırmadır.
-func hardBreak(s string) bool { return (len(s)-len(strings.TrimRight(s, `\`)))%2 == 1 }
-
+// parseMD parses a book.md document (frontmatter, blocks, fenced containers, and footnotes).
 func parseMD(src string) Doc {
-	d := Doc{Meta: map[string]string{}, Notes: map[string][]Run{}}
-	lines := strings.Split(strings.ReplaceAll(strings.TrimPrefix(src, "\ufeff"), "\r\n", "\n"), "\n")
-	i := 0
+	doc := Doc{
+		Meta:  map[string]string{},
+		Notes: map[string][]Run{},
+	}
+
+	// Normalize UTF-8 BOM and CRLF line endings
+	normalized := strings.ReplaceAll(strings.TrimPrefix(src, "\ufeff"), "\r\n", "\n")
+	lines := strings.Split(normalized, "\n")
+
+	lineIdx := 0
+
+	// Parse YAML-like frontmatter if present at top of file
 	if len(lines) > 0 && lines[0] == "---" {
-		for i = 1; i < len(lines) && lines[i] != "---"; i++ {
-			if k, v, ok := strings.Cut(lines[i], ":"); ok {
-				d.Meta[strings.TrimSpace(k)] = unquote(strings.TrimSpace(v))
+		for lineIdx = 1; lineIdx < len(lines) && lines[lineIdx] != "---"; lineIdx++ {
+			if key, val, ok := strings.Cut(lines[lineIdx], ":"); ok {
+				doc.Meta[strings.TrimSpace(key)] = unquote(strings.TrimSpace(val))
 			}
 		}
-		i++
+		lineIdx++
 	}
-	var stack []string
-	var para []string
-	paraLine := 0
-	kind := "p"
-	inline := func(s string, line int) []Run {
-		rs, bad := parseInline(s)
-		if bad {
-			d.Warn = append(d.Warn, fmt.Sprintf("satır %d: kapanmamış _ / ** / <u> işareti", line))
+
+	var wrapStack []string
+	var paraLines []string
+	paraStartLine := 0
+	pendingKind := "p"
+
+	parseLineInline := func(raw string, lineNum int) []Run {
+		runs, unbalanced := parseInline(raw)
+		if unbalanced {
+			doc.Warn = append(doc.Warn, fmt.Sprintf("line %d: unclosed _ / ** / <u> marker", lineNum))
 		}
-		return normalize(rs)
+		return normalize(runs)
 	}
-	wrap := func() string {
-		if len(stack) == 0 {
+
+	currentWrap := func() string {
+		if len(wrapStack) == 0 {
 			return ""
 		}
-		return stack[len(stack)-1]
+		return wrapStack[len(wrapStack)-1]
 	}
-	flush := func() {
-		if len(para) == 0 {
+
+	flushParagraph := func() {
+		if len(paraLines) == 0 {
 			return
 		}
-		var s strings.Builder
-		for n, l := range para {
-			if n > 0 {
-				prev := para[n-1]
-				if hardBreak(prev) {
-					t := strings.TrimSuffix(s.String(), `\`)
-					s.Reset()
-					writeAll(&s, t, "\n")
+
+		var joined strings.Builder
+		for idx, line := range paraLines {
+			if idx > 0 {
+				if hardBreak(paraLines[idx-1]) {
+					// Replace the trailing '\' from the previous line with an explicit "\n"
+					trimmed := strings.TrimSuffix(joined.String(), `\`)
+					joined.Reset()
+					writeAll(&joined, trimmed, "\n")
 				} else {
-					s.WriteByte(' ')
+					joined.WriteByte(' ')
 				}
 			}
-			s.WriteString(l)
+			joined.WriteString(line)
 		}
-		d.Blocks = append(d.Blocks, Block{Kind: kind, Wrap: wrap(), Runs: inline(s.String(), paraLine)})
-		para, kind = nil, "p"
+
+		doc.Blocks = append(doc.Blocks, Block{
+			Kind: pendingKind,
+			Wrap: currentWrap(),
+			Runs: parseLineInline(joined.String(), paraStartLine),
+		})
+		paraLines = nil
+		pendingKind = "p"
 	}
-	add := func(b Block) {
-		flush()
-		b.Wrap = wrap()
-		d.Blocks = append(d.Blocks, b)
+
+	addBlock := func(block Block) {
+		flushParagraph()
+		block.Wrap = currentWrap()
+		doc.Blocks = append(doc.Blocks, block)
 	}
-	for ; i < len(lines); i++ {
-		l := strings.TrimSpace(lines[i])
+
+	for ; lineIdx < len(lines); lineIdx++ {
+		line := strings.TrimSpace(lines[lineIdx])
+		lineNum := lineIdx + 1
+
 		switch {
-		case l == "":
-			flush()
-		case len(para) > 0 && hardBreak(para[len(para)-1]):
-			para = append(para, l)
-		case strings.HasPrefix(l, ":::"):
-			flush()
-			if name := strings.TrimSpace(l[3:]); name != "" {
-				stack = append(stack, name)
-			} else if len(stack) > 0 {
-				stack = stack[:len(stack)-1]
+		case line == "":
+			flushParagraph()
+
+		//? Continuation after a hard line break stays in the same paragraph even if it starts with "- " or "#"
+		case len(paraLines) > 0 && hardBreak(paraLines[len(paraLines)-1]):
+			paraLines = append(paraLines, line)
+
+		case strings.HasPrefix(line, ":::"):
+			flushParagraph()
+			if wrapName := strings.TrimSpace(line[3:]); wrapName != "" {
+				wrapStack = append(wrapStack, wrapName)
+			} else if len(wrapStack) > 0 {
+				wrapStack = wrapStack[:len(wrapStack)-1]
 			} else {
-				d.Warn = append(d.Warn, fmt.Sprintf("satır %d: fazladan :::", i+1))
+				doc.Warn = append(doc.Warn, fmt.Sprintf("line %d: unexpected closing :::", lineNum))
 			}
-		case l == "---":
-			add(Block{Kind: "page"})
-		case l == "* * *" || l == "***":
-			add(Block{Kind: "break"})
-		case headRe.MatchString(l):
-			m := headRe.FindStringSubmatch(l)
-			add(Block{Kind: "h", Level: len(m[1]), Runs: inline(m[2], i+1)})
-		case noteDefRe.MatchString(l):
-			flush()
-			m := noteDefRe.FindStringSubmatch(l)
-			d.Notes[m[1]] = inline(m[2], i+1)
-		case strings.HasPrefix(l, "!["):
-			if m := imgRe.FindStringSubmatch(l); m != nil && m[0] == l {
-				add(Block{Kind: "img", Src: m[1]})
+
+		case line == "---":
+			addBlock(Block{Kind: "page"})
+
+		case line == "* * *" || line == "***":
+			addBlock(Block{Kind: "break"})
+
+		case headRe.MatchString(line):
+			match := headRe.FindStringSubmatch(line)
+			addBlock(Block{
+				Kind:  "h",
+				Level: len(match[1]),
+				Runs:  parseLineInline(match[2], lineNum),
+			})
+
+		case noteDefRe.MatchString(line):
+			flushParagraph()
+			match := noteDefRe.FindStringSubmatch(line)
+			doc.Notes[match[1]] = parseLineInline(match[2], lineNum)
+
+		case strings.HasPrefix(line, "!["):
+			if match := imgRe.FindStringSubmatch(line); match != nil && match[0] == line {
+				addBlock(Block{Kind: "img", Src: match[1]})
 				continue
 			}
-			if len(para) == 0 {
-				paraLine = i + 1
+			if len(paraLines) == 0 {
+				paraStartLine = lineNum
 			}
-			para = append(para, l)
-		case strings.HasPrefix(l, "- "):
-			flush()
-			kind, para, paraLine = "li", []string{l[2:]}, i+1
-		case strings.HasPrefix(l, "|"):
-			cells := strings.Split(strings.Trim(l, "|"), "|")
-			for n := range cells {
-				cells[n] = strings.TrimSpace(cells[n])
+			paraLines = append(paraLines, line)
+
+		case strings.HasPrefix(line, "- "):
+			flushParagraph()
+			pendingKind = "li"
+			paraLines = []string{line[2:]}
+			paraStartLine = lineNum
+
+		case strings.HasPrefix(line, "|"):
+			cells := strings.Split(strings.Trim(line, "|"), "|")
+			for i := range cells {
+				cells[i] = strings.TrimSpace(cells[i])
 			}
-			flush()
-			if n := len(d.Blocks); n > 0 && d.Blocks[n-1].Kind == "table" {
-				d.Blocks[n-1].Rows = append(d.Blocks[n-1].Rows, cells)
+			flushParagraph()
+			if n := len(doc.Blocks); n > 0 && doc.Blocks[n-1].Kind == "table" {
+				doc.Blocks[n-1].Rows = append(doc.Blocks[n-1].Rows, cells)
 			} else {
-				add(Block{Kind: "table", Rows: [][]string{cells}})
+				addBlock(Block{Kind: "table", Rows: [][]string{cells}})
 			}
+
 		default:
-			if len(para) == 0 {
-				paraLine = i + 1
+			if len(paraLines) == 0 {
+				paraStartLine = lineNum
 			}
-			para = append(para, l)
+			paraLines = append(paraLines, line)
 		}
 	}
-	flush()
-	if len(stack) > 0 {
-		d.Warn = append(d.Warn, "kapatılmamış ::: bloğu: "+strings.Join(stack, ", "))
+
+	flushParagraph()
+
+	if len(wrapStack) > 0 {
+		doc.Warn = append(doc.Warn, "unclosed ::: block: "+strings.Join(wrapStack, ", "))
 	}
-	return d
+
+	return doc
 }

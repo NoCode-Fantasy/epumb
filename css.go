@@ -1,148 +1,184 @@
-// css.go: CSS'ten yalnız anlam taşıyan bilgiyi çıkarır (italik, kalın, hizalama...).
+// css.go: Extracts semantic styling rules from CSS (italic, bold, underline, alignment, size).
 package main
 
 import (
+	"maps"
 	"regexp"
 	"strconv"
 	"strings"
 )
 
-type decls map[string]string
+type declarations map[string]string
 
+// Sheet stores flattened CSS rules for simple tag/class selectors and tracks all known classes.
 type Sheet struct {
-	rules   map[string]decls // "p", ".x", "p.x"
-	classes map[string]bool  // CSS'te herhangi bir yerde geçen sınıflar
+	rules   map[string]declarations // keys like "p", ".x", "p.x"
+	classes map[string]bool         // every class name seen anywhere in CSS
 }
 
 var (
 	commentRe = regexp.MustCompile(`(?s)/\*.*?\*/`)
-	atRe      = regexp.MustCompile(`(?s)@(media|supports)[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}|@font-face\s*\{[^}]*\}|@(import|charset|namespace)[^;]*;`)
+	atRuleRe  = regexp.MustCompile(`(?s)@(media|supports)[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}|@font-face\s*\{[^}]*\}|@(import|charset|namespace)[^;]*;`)
 	ruleRe    = regexp.MustCompile(`([^{}]+)\{([^{}]*)\}`)
 	simpleRe  = regexp.MustCompile(`^([a-zA-Z][a-zA-Z0-9]*)?(\.[\w-]+)?$`)
 	classRe   = regexp.MustCompile(`\.([A-Za-z_][\w-]*)`)
 )
 
-func parseDecls(s string) decls {
-	d := decls{}
-	for _, part := range strings.Split(s, ";") {
-		if k, v, ok := strings.Cut(part, ":"); ok {
-			d[strings.ToLower(strings.TrimSpace(k))] = strings.ToLower(strings.TrimSpace(v))
+func parseDeclarations(raw string) declarations {
+	result := declarations{}
+	for part := range strings.SplitSeq(raw, ";") {
+		prop, val, ok := strings.Cut(part, ":")
+		if !ok {
+			continue
 		}
+		result[strings.ToLower(strings.TrimSpace(prop))] = strings.ToLower(strings.TrimSpace(val))
 	}
-	return d
+	return result
 }
 
+// Add parses raw CSS text and merges simple selectors into the stylesheet.
 func (s *Sheet) Add(css string) {
-	css = atRe.ReplaceAllString(commentRe.ReplaceAllString(css, ""), "")
-	for _, m := range ruleRe.FindAllStringSubmatch(css, -1) {
-		d := parseDecls(m[2])
-		for _, sel := range strings.Split(m[1], ",") {
-			sel = strings.TrimSpace(sel)
-			for _, c := range classRe.FindAllStringSubmatch(sel, -1) {
-				s.classes[c[1]] = true
+	// Strip comments and @-rules before matching simple selector blocks
+	cleaned := atRuleRe.ReplaceAllString(commentRe.ReplaceAllString(css, ""), "")
+
+	for _, match := range ruleRe.FindAllStringSubmatch(cleaned, -1) {
+		decls := parseDeclarations(match[2])
+		selectors := strings.Split(match[1], ",")
+
+		for _, selector := range selectors {
+			selector = strings.TrimSpace(selector)
+
+			// Record all class names even in complex selectors so we don't flag them as "unknown"
+			for _, clsMatch := range classRe.FindAllStringSubmatch(selector, -1) {
+				s.classes[clsMatch[1]] = true
 			}
-			// Torun seçicileri ("div.x p") bilerek atlanır.
-			if sel == "" || !simpleRe.MatchString(sel) {
+
+			// Descendant/complex selectors (e.g. "div.x p") are intentionally ignored
+			if selector == "" || !simpleRe.MatchString(selector) {
 				continue
 			}
-			if s.rules[sel] == nil {
-				s.rules[sel] = decls{}
+
+			if s.rules[selector] == nil {
+				s.rules[selector] = declarations{}
 			}
-			for k, v := range d {
-				s.rules[sel][k] = v
-			}
+			maps.Copy(s.rules[selector], decls)
 		}
 	}
 }
 
-// Style, bir elemanın hesaplanmış biçimi. italic/bold/align kalıtılır.
+// Style represents the computed formatting of an element.
+// Italic, Bold, Underline, Align, and Size are inherited; Float, Inset, and Hidden are not.
 type Style struct {
 	Italic, Bold, Underline bool
 	Align                   string
 	Size                    float64
 
-	Float, Inset, Hidden bool // kalıtılmaz
+	Float, Inset, Hidden bool // non-inherited element properties
 }
 
-func length(v string) float64 {
-	for _, u := range []string{"rem", "em", "%", "px", "pt"} {
-		if n, ok := strings.CutSuffix(v, u); ok {
-			f, err := strconv.ParseFloat(n, 64)
-			if err != nil {
-				return 0
-			}
-			switch u {
-			case "%":
-				return f / 100
-			case "px", "pt":
-				return f / 16
-			}
-			return f
+// parseLength converts CSS lengths into an approximate em multiplier.
+func parseLength(val string) float64 {
+	for _, unit := range []string{"rem", "em", "%", "px", "pt"} {
+		numStr, ok := strings.CutSuffix(val, unit)
+		if !ok {
+			continue
+		}
+		num, err := strconv.ParseFloat(numStr, 64)
+		if err != nil {
+			return 0
+		}
+		switch unit {
+		case "%":
+			return num / 100
+		case "px", "pt":
+			return num / 16
+		default:
+			return num
 		}
 	}
 	return 0
 }
 
-func (s *Sheet) Compute(parent Style, tag string, classes []string, inline string) Style {
-	st := parent
-	st.Float, st.Inset, st.Hidden = false, false, false
+// Compute resolves an element's style by combining inherited parent styles, HTML tag defaults,
+// matching stylesheet rules (tag -> .class -> tag.class), and inline style attributes.
+func (s *Sheet) Compute(parent Style, tag string, classes []string, inlineCSS string) Style {
+	style := parent
+	style.Float = false
+	style.Inset = false
+	style.Hidden = false
+
+	// Apply default semantic HTML tag formatting
 	switch tag {
 	case "i", "em", "cite", "dfn":
-		st.Italic = true
+		style.Italic = true
 	case "b", "strong":
-		st.Bold = true
+		style.Bold = true
 	case "u", "ins":
-		st.Underline = true
+		style.Underline = true
 	}
-	d := decls{}
-	merge := func(x decls) {
-		for k, v := range x {
-			d[k] = v
+
+	// Merge declarations in increasing specificity order
+	merged := declarations{}
+	apply := func(source declarations) {
+		maps.Copy(merged, source)
+	}
+
+	apply(s.rules[tag])
+	for _, cls := range classes {
+		apply(s.rules["."+cls])
+	}
+	for _, cls := range classes {
+		apply(s.rules[tag+"."+cls])
+	}
+	apply(parseDeclarations(inlineCSS))
+
+	// Apply text styling properties
+	if val := merged["font-style"]; val != "" {
+		style.Italic = strings.Contains(val, "italic") || strings.Contains(val, "oblique")
+	}
+	if val := merged["font-weight"]; val != "" {
+		weightNum, _ := strconv.Atoi(val)
+		style.Bold = val == "bold" || val == "bolder" || weightNum >= 600
+	}
+	if strings.Contains(merged["text-decoration"], "underline") && tag != "a" {
+		style.Underline = true
+	}
+	if val := merged["text-align"]; val != "" {
+		style.Align = val
+	}
+	if val := merged["font-size"]; val != "" {
+		if emSize := parseLength(val); emSize > 0 {
+			style.Size = emSize // approximate: nested relative units are not multiplied
 		}
 	}
-	merge(s.rules[tag])
-	for _, c := range classes {
-		merge(s.rules["."+c])
-	}
-	for _, c := range classes {
-		merge(s.rules[tag+"."+c])
-	}
-	merge(parseDecls(inline))
-	if v := d["font-style"]; v != "" {
-		st.Italic = strings.Contains(v, "italic") || strings.Contains(v, "oblique")
-	}
-	if v := d["font-weight"]; v != "" {
-		n, _ := strconv.Atoi(v)
-		st.Bold = v == "bold" || v == "bolder" || n >= 600
-	}
-	if strings.Contains(d["text-decoration"], "underline") && tag != "a" {
-		st.Underline = true
-	}
-	if v := d["text-align"]; v != "" {
-		st.Align = v
-	}
-	if v := d["font-size"]; v != "" {
-		if f := length(v); f > 0 {
-			st.Size = f // yaklaşık: iç içe oranlar çarpılmaz
-		}
-	}
-	st.Float = d["float"] == "left" || d["float"] == "right"
-	st.Hidden = d["display"] == "none"
-	left, right := d["margin-left"], d["margin-right"]
-	if f := strings.Fields(d["margin"]); len(f) >= 2 {
-		if left == "" {
-			left = f[len(f)-1]
-			if len(f) < 4 {
-				left = f[1]
+
+	style.Float = merged["float"] == "left" || merged["float"] == "right"
+	style.Hidden = merged["display"] == "none"
+
+	// Detect indented block containers (both left and right margins >= 0.9em)
+	leftMargin := merged["margin-left"]
+	rightMargin := merged["margin-right"]
+	if fields := strings.Fields(merged["margin"]); len(fields) >= 2 {
+		if leftMargin == "" {
+			// In CSS shorthand: 2 or 3 values put left at index 1; 4 values put left at index 3
+			if len(fields) < 4 {
+				leftMargin = fields[1]
+			} else {
+				leftMargin = fields[len(fields)-1]
 			}
 		}
-		if right == "" {
-			right = f[1]
+		if rightMargin == "" {
+			rightMargin = fields[1]
 		}
 	}
-	st.Inset = tag != "body" && length(left) >= 0.9 && length(right) >= 0.9
-	if st.Float { // drop cap: biçimi anlam taşımaz
-		st.Italic, st.Bold, st.Size = parent.Italic, parent.Bold, parent.Size
+	style.Inset = tag != "body" && parseLength(leftMargin) >= 0.9 && parseLength(rightMargin) >= 0.9
+
+	//? Floated elements are typically drop caps; preserve surrounding text formatting instead
+	if style.Float {
+		style.Italic = parent.Italic
+		style.Bold = parent.Bold
+		style.Size = parent.Size
 	}
-	return st
+
+	return style
 }

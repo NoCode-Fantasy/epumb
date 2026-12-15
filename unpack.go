@@ -1,4 +1,4 @@
-// unpack.go: EPUB -> book.md + images/ (+ removed.md).
+// unpack.go: Converts an EPUB archive into book.md + images/ (+ optional removed.md and fonts/).
 package main
 
 import (
@@ -17,100 +17,115 @@ import (
 	"golang.org/x/net/html"
 )
 
+// Options configures EPUB unpacking behavior.
 type Options struct {
-	Map              map[string]string
-	KeepAll, NoSmall bool
-	Fonts            bool
+	Map     map[string]string
+	KeepAll bool
+	NoSmall bool
+	Fonts   bool
 }
 
-var actions = map[string]bool{"break": true, "quote": true, "epigraph": true, "center": true, "right": true,
-	"plain": true, "h1": true, "h2": true, "h3": true, "drop": true}
+var validActions = map[string]bool{
+	"break": true, "quote": true, "epigraph": true, "center": true, "right": true,
+	"plain": true, "h1": true, "h2": true, "h3": true, "drop": true,
+}
 
 type classStat struct {
-	n      int
+	count  int
 	sample string
 }
 
-type unpacker struct {
-	book    *Book
-	opt     Options
-	sheet   *Sheet
-	out     string
-	images  map[string]string // zip yolu -> images/ad
-	used    map[string]bool
-	unknown map[string]*classStat
-	warn    []string
-
-	refs  map[*html.Node]string // dipnot bağlantısı -> numara
-	notes map[*html.Node]bool   // dipnot gövdeleri (akışta atlanır)
-	list  []struct {
-		file string
-		node *html.Node
-		id   string
-	}
+type footnoteItem struct {
 	file string
+	node *html.Node
+	id   string
 }
 
-var selfCloseRe = regexp.MustCompile(`<([A-Za-z][\w:-]*)((?:\s[^<>]*?)?)\s*/>`)
-var voidTags = map[string]bool{"br": true, "img": true, "hr": true, "meta": true, "link": true, "input": true, "col": true, "wbr": true}
+type unpacker struct {
+	book        *Book
+	opt         Options
+	sheet       *Sheet
+	outDir      string
+	images      map[string]string // archive zip path -> images/name
+	usedNames   map[string]bool
+	unknown     map[string]*classStat
+	warn        []string
+	noteRefs    map[*html.Node]string // <a> element -> footnote ID
+	noteBodies  map[*html.Node]bool   // target footnote blocks (skipped in main body flow)
+	noteList    []footnoteItem
+	currentFile string
+}
 
-// parseXHTML, HTML5 ayrıştırıcısını kullanır (bozuk dosyaları tolere eder).
-// XHTML'deki <a id="x"/> gibi etiketler önce açılır, yoksa sonrasını yutarlar.
+var (
+	selfCloseRe = regexp.MustCompile(`<([A-Za-z][\w:-]*)((?:\s[^<>]*?)?)\s*/>`)
+	voidTags    = map[string]bool{
+		"br": true, "img": true, "hr": true, "meta": true,
+		"link": true, "input": true, "col": true, "wbr": true,
+	}
+)
+
+// parseXHTML parses XHTML using Go's lenient HTML5 parser.
+// Self-closing non-void XHTML tags like <a id="x"/> are expanded first so HTML5
+// does not treat subsequent elements as children of the anchor.
 func parseXHTML(data []byte) (*html.Node, error) {
-	data = selfCloseRe.ReplaceAllFunc(data, func(m []byte) []byte {
-		g := selfCloseRe.FindSubmatch(m)
-		if voidTags[strings.ToLower(string(g[1]))] {
-			return m
+	expanded := selfCloseRe.ReplaceAllFunc(data, func(match []byte) []byte {
+		groups := selfCloseRe.FindSubmatch(match)
+		tagName := strings.ToLower(string(groups[1]))
+		if voidTags[tagName] {
+			return match
 		}
-		return []byte(fmt.Sprintf("<%s%s></%s>", g[1], g[2], g[1]))
+		return []byte(fmt.Sprintf("<%s%s></%s>", groups[1], groups[2], groups[1]))
 	})
-	return html.Parse(bytes.NewReader(data))
+	return html.Parse(bytes.NewReader(expanded))
 }
 
-func attr(n *html.Node, key string) string {
-	for _, a := range n.Attr {
-		k := a.Key
+func attr(node *html.Node, key string) string {
+	for _, a := range node.Attr {
+		fullKey := a.Key
 		if a.Namespace != "" {
-			k = a.Namespace + ":" + k
+			fullKey = a.Namespace + ":" + fullKey
 		}
-		if k == key {
+		if fullKey == key {
 			return a.Val
 		}
 	}
 	return ""
 }
 
-func each(n *html.Node, f func(*html.Node)) {
-	f(n)
-	for c := n.FirstChild; c != nil; c = c.NextSibling {
-		each(c, f)
+func each(node *html.Node, fn func(*html.Node)) {
+	fn(node)
+	for child := node.FirstChild; child != nil; child = child.NextSibling {
+		each(child, fn)
 	}
 }
 
-func textOf(n *html.Node) string {
-	var b strings.Builder
-	each(n, func(x *html.Node) {
+func textOf(node *html.Node) string {
+	var builder strings.Builder
+	each(node, func(x *html.Node) {
 		if x.Type == html.TextNode {
-			b.WriteString(x.Data)
+			builder.WriteString(x.Data)
 		}
 	})
-	return strings.Join(strings.Fields(b.String()), " ")
+	return strings.Join(strings.Fields(builder.String()), " ")
 }
 
-var blockTags = map[string]bool{"address": true, "article": true, "aside": true, "blockquote": true, "body": true, "center": true,
-	"dd": true, "div": true, "dl": true, "dt": true, "figcaption": true, "figure": true, "footer": true, "h1": true, "h2": true,
-	"h3": true, "h4": true, "h5": true, "h6": true, "header": true, "hr": true, "li": true, "main": true, "nav": true, "ol": true,
-	"p": true, "pre": true, "section": true, "table": true, "ul": true}
+var blockTags = map[string]bool{
+	"address": true, "article": true, "aside": true, "blockquote": true, "body": true,
+	"center": true, "dd": true, "div": true, "dl": true, "dt": true, "figcaption": true,
+	"figure": true, "footer": true, "h1": true, "h2": true, "h3": true, "h4": true,
+	"h5": true, "h6": true, "header": true, "hr": true, "li": true, "main": true,
+	"nav": true, "ol": true, "p": true, "pre": true, "section": true, "table": true, "ul": true,
+}
 
-func isBlock(n *html.Node) bool {
-	if n.Type != html.ElementNode {
+func isBlock(node *html.Node) bool {
+	if node.Type != html.ElementNode {
 		return false
 	}
-	if blockTags[n.Data] {
+	if blockTags[node.Data] {
 		return true
 	}
-	for c := n.FirstChild; c != nil; c = c.NextSibling {
-		if isBlock(c) {
+	for child := node.FirstChild; child != nil; child = child.NextSibling {
+		if isBlock(child) {
 			return true
 		}
 	}
@@ -126,193 +141,261 @@ func quote(s string) string {
 
 func unquote(s string) string {
 	if strings.HasPrefix(s, `"`) {
-		if u, err := strconv.Unquote(s); err == nil {
-			return u
+		if unquoted, err := strconv.Unquote(s); err == nil {
+			return unquoted
 		}
 	}
 	return s
 }
 
-func Unpack(in, out string, opt Options) error {
-	book, err := OpenBook(in)
+// Unpack extracts an EPUB file into a clean Markdown folder structure.
+func Unpack(inputPath, outputDir string, opt Options) error {
+	book, err := OpenBook(inputPath)
 	if err != nil {
 		return err
 	}
 	defer book.Close()
-	mdPath := filepath.Join(out, "book.md")
+
+	//? Refuse to overwrite an existing book.md so manual edits are never lost
+	mdPath := filepath.Join(outputDir, "book.md")
 	if _, err := os.Stat(mdPath); err == nil {
-		return fmt.Errorf("%s zaten var; elle yaptığın düzeltmeler ezilmesin diye durdum", mdPath)
+		return fmt.Errorf("%s already exists; stopping to avoid overwriting manual edits", mdPath)
 	}
-	u := &unpacker{book: book, opt: opt, out: out, sheet: &Sheet{rules: map[string]decls{}, classes: map[string]bool{}},
-		images: map[string]string{}, used: map[string]bool{}, unknown: map[string]*classStat{},
-		refs: map[*html.Node]string{}, notes: map[*html.Node]bool{}}
-	for _, c := range book.CSS {
-		if data, err := book.Read(c); err == nil {
+
+	u := &unpacker{
+		book:       book,
+		opt:        opt,
+		outDir:     outputDir,
+		sheet:      &Sheet{rules: map[string]declarations{}, classes: map[string]bool{}},
+		images:     map[string]string{},
+		usedNames:  map[string]bool{},
+		unknown:    map[string]*classStat{},
+		noteRefs:   map[*html.Node]string{},
+		noteBodies: map[*html.Node]bool{},
+	}
+
+	// Step 1: Load external CSS files and parse all spine XHTML documents
+	for _, cssPath := range book.CSS {
+		if data, err := book.Read(cssPath); err == nil {
 			u.sheet.Add(string(data))
 		}
 	}
+
 	docs := map[string]*html.Node{}
-	for _, f := range book.Spine {
-		data, err := book.Read(f)
+	for _, filePath := range book.Spine {
+		data, err := book.Read(filePath)
 		if err != nil {
 			u.warn = append(u.warn, err.Error())
 			continue
 		}
 		if !utf8.Valid(data) {
-			u.warn = append(u.warn, "UTF-8 değil, karakterler bozulabilir: "+f)
+			u.warn = append(u.warn, "file is not valid UTF-8, characters may be corrupted: "+filePath)
 		}
-		if docs[f], err = parseXHTML(data); err != nil {
-			return fmt.Errorf("%s: %w", f, err)
+		doc, err := parseXHTML(data)
+		if err != nil {
+			return fmt.Errorf("%s: %w", filePath, err)
 		}
+		docs[filePath] = doc
 	}
+
+	// Step 2: Detect footnotes across all documents and collect inline <style> blocks
 	u.findNotes(docs)
 
-	// Sayfa içi <style> blokları da kurallara katılır.
-	for _, f := range book.Spine {
-		if d := docs[f]; d != nil {
-			each(d, func(n *html.Node) {
-				if n.Data == "style" && n.Type == html.ElementNode && n.FirstChild != nil {
-					u.sheet.Add(n.FirstChild.Data)
+	for _, filePath := range book.Spine {
+		if doc := docs[filePath]; doc != nil {
+			each(doc, func(node *html.Node) {
+				if node.Type == html.ElementNode && node.Data == "style" && node.FirstChild != nil {
+					u.sheet.Add(node.FirstChild.Data)
 				}
 			})
 		}
 	}
 
-	var main, removed []Block
-	var removedNames []string
+	// Step 3: Walk each spine file's <body> into main content or removed.md boilerplate
 	coverName := ""
 	if book.Cover != "" {
-		u.file = book.Cover
-		coverName = u.image(path.Base(book.Cover))
+		u.currentFile = book.Cover
+		coverName = u.registerImage(path.Base(book.Cover))
 	}
-	prevShort := false
-	for _, f := range book.Spine {
-		d := docs[f]
-		if d == nil {
+
+	var mainBlocks []Block
+	var removedBlocks []Block
+	var removedNames []string
+	prevWasShort := false
+
+	for _, filePath := range book.Spine {
+		doc := docs[filePath]
+		if doc == nil {
 			continue
 		}
-		u.file = f
-		var body *html.Node
-		each(d, func(n *html.Node) {
-			if n.Data == "body" && body == nil {
-				body = n
+
+		u.currentFile = filePath
+		var bodyNode *html.Node
+		each(doc, func(node *html.Node) {
+			if node.Data == "body" && bodyNode == nil {
+				bodyNode = node
 			}
 		})
-		if body == nil {
+		if bodyNode == nil {
 			continue
 		}
-		w := &walker{u: u}
-		w.block(body, ctx{st: Style{Size: 1}})
-		bs := slices.DeleteFunc(w.blocks, func(b Block) bool { return b.Kind == "img" && b.Src == coverName })
-		bs = dropEdgeBreaks(bs)
-		if len(bs) == 0 {
+
+		walker := &walker{unpacker: u}
+		walker.block(bodyNode, walkContext{style: Style{Size: 1}})
+
+		// Strip duplicate cover image blocks from the text flow
+		blocks := slices.DeleteFunc(walker.blocks, func(b Block) bool {
+			return b.Kind == "img" && b.Src == coverName
+		})
+		blocks = dropEdgeBreaks(blocks)
+		if len(blocks) == 0 {
 			continue
 		}
-		label := book.TOC[f]
-		bs = u.sectionHeading(bs, label)
-		if why := u.junk(f, label, bs); why != "" && !opt.KeepAll {
-			removed = append(removed, bs...)
-			removed = append(removed, Block{Kind: "page"})
-			removedNames = append(removedNames, fmt.Sprintf("%s (%s)", path.Base(f), why))
+
+		tocLabel := book.TOC[filePath]
+		blocks = u.sectionHeading(blocks, tocLabel)
+
+		if reason := u.nonBookReason(filePath, tocLabel, blocks); reason != "" && !opt.KeepAll {
+			removedBlocks = append(removedBlocks, blocks...)
+			removedBlocks = append(removedBlocks, Block{Kind: "page"})
+			removedNames = append(removedNames, fmt.Sprintf("%s (%s)", path.Base(filePath), reason))
 			continue
 		}
-		short := textLen(bs) < 600
-		if bs[0].Kind != "h" && len(main) > 0 && (short || prevShort) {
-			main = append(main, Block{Kind: "page"})
+
+		// Preserve explicit page breaks around short headingless sections
+		isShort := textRuneCount(blocks) < 600
+		if blocks[0].Kind != "h" && len(mainBlocks) > 0 && (isShort || prevWasShort) {
+			mainBlocks = append(mainBlocks, Block{Kind: "page"})
 		}
-		prevShort = short
-		main = append(main, dropEdgeBreaks(bs)...)
+		prevWasShort = isShort
+		mainBlocks = append(mainBlocks, dropEdgeBreaks(blocks)...)
 	}
 
-	promoteBackMatter(main, book.Meta["language"])
-	if book.Meta["title"] == "" { // pack başlıksız kitap üretmez
-		book.Meta["title"] = strings.TrimSuffix(filepath.Base(in), filepath.Ext(in))
+	promoteBackMatter(mainBlocks, book.Meta["language"])
+	if book.Meta["title"] == "" {
+		// Fall back to filename because pack requires a non-empty title
+		book.Meta["title"] = strings.TrimSuffix(filepath.Base(inputPath), filepath.Ext(inputPath))
 	}
 
-	var md strings.Builder
-	md.WriteString("---\n")
-	for _, k := range []string{"title", "author", "language", "series", "series_index", "publisher", "identifier"} {
-		if v := book.Meta[k]; v != "" {
-			fmt.Fprintf(&md, "%s: %s\n", k, quote(v))
-		}
-	}
-	if coverName != "" {
-		fmt.Fprintf(&md, "cover: %s\n", coverName)
-	}
-	md.WriteString("---\n\n")
-	writeBlocks(&md, main)
-	var rm strings.Builder
-	writeBlocks(&rm, removed)
-	for _, n := range u.list {
-		fmt.Fprintf(&md, "[^%s]: %s\n\n", n.id, u.noteText(n.file, n.node))
-	}
+	// Step 4: Render Markdown strings (frontmatter, body blocks, footnotes)
+	mdText := u.renderBookMarkdown(mainBlocks, coverName)
+	var removedBuf strings.Builder
+	writeBlocks(&removedBuf, removedBlocks)
 
-	if err := os.MkdirAll(filepath.Join(out, "images"), 0o755); err != nil {
+	// Step 5: Write images, optional fonts, removed.md, and atomically commit book.md
+	if err := os.MkdirAll(filepath.Join(outputDir, "images"), 0o755); err != nil {
 		return err
 	}
-	text := md.String()
-	nimg := 0
-	for src, name := range u.images {
-		if !strings.Contains(text, name) {
-			continue // yalnız atılan sayfalarda geçiyor
-		}
-		data, err := book.Read(src)
+
+	imageCount, err := u.writeReferencedImages(mdText)
+	if err != nil {
+		return err
+	}
+
+	fontCount := 0
+	if opt.Fonts {
+		fontCount, err = u.writeFonts()
 		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(filepath.Join(out, name), data, 0o644); err != nil {
-			return err
-		}
-		nimg++
 	}
-	nfont := 0
-	if opt.Fonts {
-		if nfont, err = u.writeFonts(); err != nil {
+
+	if removedBuf.Len() > 0 {
+		if err := os.WriteFile(filepath.Join(outputDir, "removed.md"), []byte(removedBuf.String()), 0o644); err != nil {
 			return err
 		}
 	}
-	if rm.Len() > 0 {
-		if err := os.WriteFile(filepath.Join(out, "removed.md"), []byte(rm.String()), 0o644); err != nil {
-			return err
-		}
-	}
-	// book.md en son ve tek adımda: varlığı "unpack tamamlandı" demektir.
-	if err := os.WriteFile(mdPath+".tmp", []byte(text), 0o644); err != nil {
+
+	// Write book.md last via temp+rename so its presence signals a completed unpack
+	tmpPath := mdPath + ".tmp"
+	if err := os.WriteFile(tmpPath, []byte(mdText), 0o644); err != nil {
 		return err
 	}
-	if err := os.Rename(mdPath+".tmp", mdPath); err != nil {
+	if err := os.Rename(tmpPath, mdPath); err != nil {
 		return err
 	}
 
-	heads := map[int]int{}
-	breaks := 0
-	for _, b := range main {
-		if b.Kind == "h" {
-			heads[b.Level]++
-		}
-		if b.Kind == "break" {
-			breaks++
-		}
-	}
-	fmt.Printf("%s: %d üst başlık (#), %d bölüm (##), %d sahne geçişi, %d dipnot, %d resim, %d font\n", mdPath, heads[1], heads[2], breaks, len(u.list), nimg, nfont)
-	if len(removedNames) > 0 {
-		fmt.Printf("removed.md'ye ayrılan sayfalar: %s\n", strings.Join(removedNames, ", "))
-	}
-	var cls []string
-	for c, s := range u.unknown {
-		if s.n > 1 && c != "part" && c != "chapter" {
-			cls = append(cls, c)
-		}
-	}
-	sort.Strings(cls)
-	if len(cls) > 0 {
-		fmt.Println("CSS'te tanımı olmayan sınıflar (anlam taşıyorsa -map ile belirt):")
-		for _, c := range cls {
-			fmt.Printf("  %-22s %4d×  %q\n", c, u.unknown[c].n, u.unknown[c].sample)
-		}
-	}
-	for _, m := range u.warn {
-		fmt.Println("uyarı:", m)
-	}
+	u.printSummary(mdPath, mainBlocks, imageCount, fontCount, removedNames)
 	return nil
+}
+
+func (u *unpacker) renderBookMarkdown(mainBlocks []Block, coverName string) string {
+	var out strings.Builder
+	out.WriteString("---\n")
+
+	metaKeys := []string{"title", "author", "language", "series", "series_index", "publisher", "identifier"}
+	for _, key := range metaKeys {
+		if val := u.book.Meta[key]; val != "" {
+			fmt.Fprintf(&out, "%s: %s\n", key, quote(val))
+		}
+	}
+	if coverName != "" {
+		fmt.Fprintf(&out, "cover: %s\n", coverName)
+	}
+	out.WriteString("---\n\n")
+
+	writeBlocks(&out, mainBlocks)
+
+	for _, note := range u.noteList {
+		fmt.Fprintf(&out, "[^%s]: %s\n\n", note.id, u.noteText(note.file, note.node))
+	}
+	return out.String()
+}
+
+func (u *unpacker) writeReferencedImages(mdText string) (int, error) {
+	writtenCount := 0
+	for archivePath, outName := range u.images {
+		// Skip images that only appeared on removed pages
+		if !strings.Contains(mdText, outName) {
+			continue
+		}
+		data, err := u.book.Read(archivePath)
+		if err != nil {
+			return writtenCount, err
+		}
+		if err := os.WriteFile(filepath.Join(u.outDir, outName), data, 0o644); err != nil {
+			return writtenCount, err
+		}
+		writtenCount++
+	}
+	return writtenCount, nil
+}
+
+func (u *unpacker) printSummary(mdPath string, mainBlocks []Block, imageCount, fontCount int, removedNames []string) {
+	headingCounts := map[int]int{}
+	breakCount := 0
+	for _, block := range mainBlocks {
+		if block.Kind == "h" {
+			headingCounts[block.Level]++
+		}
+		if block.Kind == "break" {
+			breakCount++
+		}
+	}
+
+	fmt.Printf("%s: %d parts (#), %d chapters (##), %d scene breaks, %d footnotes, %d images, %d fonts\n",
+		mdPath, headingCounts[1], headingCounts[2], breakCount, len(u.noteList), imageCount, fontCount)
+
+	if len(removedNames) > 0 {
+		fmt.Printf("pages moved to removed.md: %s\n", strings.Join(removedNames, ", "))
+	}
+
+	var unknownClasses []string
+	for cls, stat := range u.unknown {
+		if stat.count > 1 && cls != "part" && cls != "chapter" {
+			unknownClasses = append(unknownClasses, cls)
+		}
+	}
+	sort.Strings(unknownClasses)
+
+	if len(unknownClasses) > 0 {
+		fmt.Println("CSS classes with no stylesheet definition (use -map if they carry meaning):")
+		for _, cls := range unknownClasses {
+			fmt.Printf("  %-22s %4d×  %q\n", cls, u.unknown[cls].count, u.unknown[cls].sample)
+		}
+	}
+
+	for _, msg := range u.warn {
+		fmt.Println("warning:", msg)
+	}
 }

@@ -1,4 +1,4 @@
-// walk.go: XHTML ağacını bloklara çevirir.
+// walk.go: Walks an XHTML DOM tree and converts it into intermediate Blocks and Runs.
 package main
 
 import (
@@ -8,245 +8,330 @@ import (
 	"golang.org/x/net/html"
 )
 
-type ctx struct {
-	st    Style
+type walkContext struct {
+	style Style
 	wrap  string
-	inset bool // sağdan soldan içerlek bir kapsayıcıdayız
+	inset bool // true when inside a container with substantial left+right margins
 }
 
 type walker struct {
-	u      *unpacker
-	blocks []Block
+	unpacker *unpacker
+	blocks   []Block
 }
 
-var breakRe = regexp.MustCompile(`^[\s*⁂⁑•·~◊♦❖✻✦—–\-#_=+o○●]+$`)
+var sceneBreakRe = regexp.MustCompile(`^[\s*⁂⁑•·~◊♦❖✻✦—–\-#_=+o○●]+$`)
 
-func (w *walker) paragraph(runs []Run, c ctx, kind string) {
+// paragraph finalizes collected inline runs into a Block (image, break, or text block).
+func (w *walker) paragraph(runs []Run, ctx walkContext, kind string) {
 	runs = normalize(runs)
 	if len(runs) == 0 {
 		return
 	}
-	text := plain(runs)
-	imgs := 0
-	for _, r := range runs {
-		if r.Img != "" {
-			imgs++
+
+	text := plainText(runs)
+	imageCount := 0
+	for _, run := range runs {
+		if run.Img != "" {
+			imageCount++
 		}
 	}
-	if imgs > 0 && text == "" {
-		for _, r := range runs {
-			if r.Img != "" {
-				w.blocks = append(w.blocks, Block{Kind: "img", Src: r.Img})
+
+	// A paragraph containing only images becomes standalone block-level image(s)
+	if imageCount > 0 && text == "" {
+		for _, run := range runs {
+			if run.Img != "" {
+				w.blocks = append(w.blocks, Block{Kind: "img", Src: run.Img})
 			}
 		}
 		return
 	}
-	if imgs == 0 && len(text) <= 24 && breakRe.MatchString(text) && strings.IndexFunc(text, func(r rune) bool { return r != 'o' && r != ' ' }) >= 0 {
+
+	// Short ornamental symbol paragraphs (but not a lone "o") become scene breaks
+	hasNonOChar := strings.IndexFunc(text, func(r rune) bool { return r != 'o' && r != ' ' }) >= 0
+	if imageCount == 0 && len(text) <= 24 && sceneBreakRe.MatchString(text) && hasNonOChar {
 		w.blocks = append(w.blocks, Block{Kind: "break"})
 		return
 	}
-	wrap := c.wrap
-	// "div {text-align:center}" gibi genel kurallar yüzünden hizaya paragrafta bakılır.
-	if wrap == "" && c.inset && c.st.Align != "center" {
+
+	wrap := ctx.wrap
+	//? Check alignment on the finalized paragraph rather than generic outer divs
+	if wrap == "" && ctx.inset && ctx.style.Align != "center" {
 		wrap = "quote"
 	}
 	if wrap == "" {
-		switch c.st.Align {
+		switch ctx.style.Align {
 		case "center":
 			wrap = "center"
 		case "right":
 			wrap = "right"
 		}
 	}
-	if wrap == "quote" && c.st.Italic {
+
+	// Italicized inset quotes are promoted to epigraphs, stripping redundant italic runs
+	if wrap == "quote" && ctx.style.Italic {
 		wrap = "epigraph"
 	}
-	if wrap == "epigraph" && c.st.Italic {
+	if wrap == "epigraph" && ctx.style.Italic {
 		for i := range runs {
 			runs[i].I = false
 		}
 		runs = normalize(runs)
 	}
-	w.blocks = append(w.blocks, Block{Kind: kind, Wrap: wrap, Runs: runs, Size: c.st.Size})
+
+	w.blocks = append(w.blocks, Block{
+		Kind: kind,
+		Wrap: wrap,
+		Runs: runs,
+		Size: ctx.style.Size,
+	})
 }
 
-func (w *walker) inline(n *html.Node, c ctx, sup, sub bool, runs *[]Run) {
-	switch n.Type {
+var invisibleCharsReplacer = strings.NewReplacer(
+	"\u00ad", "",  // soft hyphen
+	"\u00a0", " ", // non-breaking space
+	"\u200b", "",  // zero-width space
+)
+
+// inline collects styled Runs from an inline HTML subtree.
+func (w *walker) inline(node *html.Node, ctx walkContext, sup, sub bool, runs *[]Run) {
+	switch node.Type {
 	case html.TextNode:
-		t := strings.NewReplacer("\u00ad", "", "\u00a0", " ", "\u200b", "").Replace(n.Data)
-		*runs = append(*runs, Run{Text: t, I: c.st.Italic, B: c.st.Bold, U: c.st.Underline, Sup: sup, Sub: sub})
+		cleaned := invisibleCharsReplacer.Replace(node.Data)
+		*runs = append(*runs, Run{
+			Text: cleaned,
+			I:    ctx.style.Italic,
+			B:    ctx.style.Bold,
+			U:    ctx.style.Underline,
+			Sup:  sup,
+			Sub:  sub,
+		})
 		return
+
 	case html.ElementNode:
+		// handled below
+
 	default:
 		return
 	}
-	if id := w.u.refs[n]; id != "" {
-		*runs = append(*runs, Run{Note: id})
+
+	if noteID := w.unpacker.noteRefs[node]; noteID != "" {
+		*runs = append(*runs, Run{Note: noteID})
 		return
 	}
-	switch n.Data {
+
+	switch node.Data {
 	case "br":
 		*runs = append(*runs, Run{Text: "\n"})
 		return
+
 	case "img", "image":
-		src := attr(n, "src")
+		src := attr(node, "src")
 		if src == "" {
-			src = attr(n, "xlink:href")
+			src = attr(node, "xlink:href")
 		}
 		if src == "" {
-			src = attr(n, "href")
+			src = attr(node, "href")
 		}
-		if w.u.opt.NoSmall && w.u.small(src) {
+		if w.unpacker.opt.NoSmall && w.unpacker.isSmallImage(src) {
 			return
 		}
-		if name := w.u.image(src); name != "" {
-			*runs = append(*runs, Run{Img: name})
+		if outName := w.unpacker.registerImage(src); outName != "" {
+			*runs = append(*runs, Run{Img: outName})
 		}
 		return
+
 	case "script", "style", "title":
 		return
+
 	case "sup":
 		sup = true
+
 	case "sub":
 		sub = true
 	}
-	var ok bool
-	if c.st, _, ok = w.style(n, c); !ok {
+
+	var visible bool
+	ctx.style, _, visible = w.computeStyle(node, ctx)
+	if !visible {
 		return
 	}
-	for x := n.FirstChild; x != nil; x = x.NextSibling {
-		w.inline(x, c, sup, sub, runs)
+
+	for child := node.FirstChild; child != nil; child = child.NextSibling {
+		w.inline(child, ctx, sup, sub, runs)
 	}
 }
 
-// style elemanın biçimini hesaplar ve -map eylemini uygular.
-func (w *walker) style(n *html.Node, c ctx) (Style, string, bool) {
-	classes := strings.Fields(attr(n, "class"))
-	st := w.u.sheet.Compute(c.st, n.Data, classes, attr(n, "style"))
-	action := ""
-	for _, cl := range classes {
-		if a := w.u.opt.Map[cl]; a != "" {
-			action = a
-		} else if !w.u.sheet.classes[cl] && (n.Data == "p" || n.Data == "div" || n.Data == "span") {
-			s := w.u.unknown[cl]
-			if s == nil {
-				sample := []rune(textOf(n))
-				s = &classStat{sample: string(sample[:min(len(sample), 60)])}
-				w.u.unknown[cl] = s
+// computeStyle calculates CSS style for node, checks -map overrides, and records unknown classes.
+func (w *walker) computeStyle(node *html.Node, ctx walkContext) (computed Style, action string, visible bool) {
+	classes := strings.Fields(attr(node, "class"))
+	computed = w.unpacker.sheet.Compute(ctx.style, node.Data, classes, attr(node, "style"))
+
+	for _, cls := range classes {
+		if mapped := w.unpacker.opt.Map[cls]; mapped != "" {
+			action = mapped
+			continue
+		}
+
+		// Record classes missing from CSS on common elements so the user can inspect them
+		isCommonContainer := node.Data == "p" || node.Data == "div" || node.Data == "span"
+		if !w.unpacker.sheet.classes[cls] && isCommonContainer {
+			stat := w.unpacker.unknown[cls]
+			if stat == nil {
+				sampleRunes := []rune(textOf(node))
+				sample := string(sampleRunes[:min(len(sampleRunes), 60)])
+				stat = &classStat{sample: sample}
+				w.unpacker.unknown[cls] = stat
 			}
-			s.n++
+			stat.count++
 		}
 	}
-	return st, action, action != "drop" && !st.Hidden
+
+	visible = action != "drop" && !computed.Hidden
+	return computed, action, visible
 }
 
-func (w *walker) block(n *html.Node, c ctx) {
-	if w.u.notes[n] {
+// block recursively converts a block-level HTML subtree into Blocks.
+func (w *walker) block(node *html.Node, ctx walkContext) {
+	if w.unpacker.noteBodies[node] {
 		return
 	}
-	st, action, ok := w.style(n, c)
-	if !ok || n.Data == "nav" && strings.Contains(attr(n, "epub:type"), "toc") {
+
+	style, action, visible := w.computeStyle(node, ctx)
+	if !visible || (node.Data == "nav" && strings.Contains(attr(node, "epub:type"), "toc")) {
 		return
 	}
-	c.st = st
-	c.inset = c.inset || st.Inset
-	classes := strings.ToLower(attr(n, "class") + " " + attr(n, "epub:type"))
+
+	ctx.style = style
+	ctx.inset = ctx.inset || style.Inset
+
+	classInfo := strings.ToLower(attr(node, "class") + " " + attr(node, "epub:type"))
 	switch {
-	case n.Data == "blockquote":
-		c.wrap = "quote"
-	case strings.Contains(classes, "epigraph"):
-		c.wrap = "epigraph"
-	case strings.Contains(classes, "quote") || strings.Contains(classes, "letter"):
-		c.wrap = "quote"
+	case node.Data == "blockquote":
+		ctx.wrap = "quote"
+	case strings.Contains(classInfo, "epigraph"):
+		ctx.wrap = "epigraph"
+	case strings.Contains(classInfo, "quote") || strings.Contains(classInfo, "letter"):
+		ctx.wrap = "quote"
 	}
-	level := 0
-	if len(n.Data) == 2 && n.Data[0] == 'h' && n.Data[1] >= '1' && n.Data[1] <= '6' {
-		level = int(n.Data[1] - '0')
+
+	headingLevel := 0
+	if len(node.Data) == 2 && node.Data[0] == 'h' && node.Data[1] >= '1' && node.Data[1] <= '6' {
+		headingLevel = int(node.Data[1] - '0')
 	}
+
+	// Apply explicit -map class actions
 	switch action {
 	case "break":
 		w.blocks = append(w.blocks, Block{Kind: "break"})
 	case "quote", "epigraph", "center", "right":
-		c.wrap = action
+		ctx.wrap = action
 	case "plain":
-		c.wrap, c.st.Align, c.inset = "", "", false
+		ctx.wrap = ""
+		ctx.style.Align = ""
+		ctx.inset = false
 	case "h1", "h2", "h3":
-		level = int(action[1] - '0')
+		headingLevel = int(action[1] - '0')
 	}
+
 	switch {
-	case n.Data == "hr":
+	case node.Data == "hr":
 		w.blocks = append(w.blocks, Block{Kind: "break"})
 		return
-	case level > 0:
-		var runs []Run
-		for x := n.FirstChild; x != nil; x = x.NextSibling {
-			w.inline(x, c, false, false, &runs)
-		}
-		var imgs []Block
-		text := runs[:0]
-		for _, r := range runs {
-			if r.Img != "" {
-				imgs = append(imgs, Block{Kind: "img", Src: r.Img})
-			} else {
-				text = append(text, r)
-			}
-		}
-		if t := plain(text); t != "" {
-			// Level: ham HTML seviyesi; sectionHeading() kesin seviyeyi verir.
-			if strings.Contains(classes, "part") || strings.Contains(classes, "kisim") {
-				level = -1
-			} else if strings.Contains(classes, "chapter") || action != "" {
-				level = max(level, 2)
-			}
-			h := Block{Kind: "h", Level: level, Runs: text}
-			retitle(&h, t)
-			w.blocks = append(w.blocks, h)
-		}
-		w.blocks = append(w.blocks, imgs...)
+
+	case headingLevel > 0:
+		w.walkHeading(node, ctx, headingLevel, classInfo, action)
 		return
-	case n.Data == "table":
-		var rows [][]string
-		each(n, func(tr *html.Node) {
-			if tr.Data != "tr" {
-				return
-			}
-			var cells []string
-			for td := tr.FirstChild; td != nil; td = td.NextSibling {
-				if td.Data == "td" || td.Data == "th" {
-					var runs []Run
-					w.inline(td, c, false, false, &runs)
-					cells = append(cells, strings.NewReplacer("\\\n", " ", "|", "/").Replace(inlineMD(normalize(runs))))
-				}
-			}
-			rows = append(rows, cells)
-		})
-		if len(rows) > 0 {
-			w.blocks = append(w.blocks, Block{Kind: "table", Rows: rows})
-		}
+
+	case node.Data == "table":
+		w.walkTable(node, ctx)
 		return
 	}
+
 	kind := "p"
-	if n.Data == "li" {
+	if node.Data == "li" {
 		kind = "li"
 	}
-	before := len(w.blocks)
+
+	blocksBefore := len(w.blocks)
 	var runs []Run
-	hasBlock, hasBr := false, false
-	for x := n.FirstChild; x != nil; x = x.NextSibling {
-		if isBlock(x) {
-			w.paragraph(runs, c, kind)
-			runs, hasBlock = nil, true
-			w.block(x, c)
+	sawChildBlock := false
+	sawLineBreak := false
+
+	for child := node.FirstChild; child != nil; child = child.NextSibling {
+		if isBlock(child) {
+			w.paragraph(runs, ctx, kind)
+			runs = nil
+			sawChildBlock = true
+			w.block(child, ctx)
 			continue
 		}
-		if x.Data == "br" {
-			hasBr = true
+		if child.Data == "br" {
+			sawLineBreak = true
 		}
-		w.inline(x, c, false, false, &runs)
+		w.inline(child, ctx, false, false, &runs)
 	}
-	w.paragraph(runs, c, kind)
-	// Boş satır: olası sahne geçişi (kenardakiler sonra ayıklanır).
-	if len(w.blocks) == before && !hasBlock && (n.Data == "p" || hasBr) {
+
+	w.paragraph(runs, ctx, kind)
+
+	// An empty <p> or <br>-only element acts as a candidate scene break (trimmed at edges later)
+	if len(w.blocks) == blocksBefore && !sawChildBlock && (node.Data == "p" || sawLineBreak) {
 		w.blocks = append(w.blocks, Block{Kind: "break"})
+	}
+}
+
+func (w *walker) walkHeading(node *html.Node, ctx walkContext, level int, classInfo, action string) {
+	var runs []Run
+	for child := node.FirstChild; child != nil; child = child.NextSibling {
+		w.inline(child, ctx, false, false, &runs)
+	}
+
+	var imageBlocks []Block
+	textRuns := runs[:0]
+	for _, run := range runs {
+		if run.Img != "" {
+			imageBlocks = append(imageBlocks, Block{Kind: "img", Src: run.Img})
+		} else {
+			textRuns = append(textRuns, run)
+		}
+	}
+
+	if title := plainText(textRuns); title != "" {
+		// Store provisional HTML heading level; sectionHeading() finalizes hierarchy later
+		if strings.Contains(classInfo, "part") || strings.Contains(classInfo, "kisim") {
+			level = -1
+		} else if strings.Contains(classInfo, "chapter") || action != "" {
+			level = max(level, 2)
+		}
+
+		heading := Block{Kind: "h", Level: level, Runs: textRuns}
+		retitle(&heading, title)
+		w.blocks = append(w.blocks, heading)
+	}
+
+	w.blocks = append(w.blocks, imageBlocks...)
+}
+
+func (w *walker) walkTable(tableNode *html.Node, ctx walkContext) {
+	var rows [][]string
+
+	each(tableNode, func(rowNode *html.Node) {
+		if rowNode.Data != "tr" {
+			return
+		}
+		var cells []string
+		for cellNode := rowNode.FirstChild; cellNode != nil; cellNode = cellNode.NextSibling {
+			if cellNode.Data == "td" || cellNode.Data == "th" {
+				var runs []Run
+				w.inline(cellNode, ctx, false, false, &runs)
+				cellMD := inlineMD(normalize(runs))
+				cellText := strings.NewReplacer("\\\n", " ", "|", "/").Replace(cellMD)
+				cells = append(cells, cellText)
+			}
+		}
+		rows = append(rows, cells)
+	})
+
+	if len(rows) > 0 {
+		w.blocks = append(w.blocks, Block{Kind: "table", Rows: rows})
 	}
 }

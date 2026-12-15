@@ -1,4 +1,4 @@
-// assets.go: resim ve font çıkarma.
+// assets.go: Image registration, decorative image filtering, and font extraction.
 package main
 
 import (
@@ -15,83 +15,103 @@ import (
 	"unicode"
 )
 
-func (u *unpacker) image(src string) string {
+// registerImage resolves an image src relative to the current HTML file,
+// assigns it a unique output name under images/, and returns that output path.
+func (u *unpacker) registerImage(src string) string {
+	// Skip empty, inline data URIs, and external URLs
 	if src == "" || strings.HasPrefix(src, "data:") || strings.Contains(src, "://") {
 		return ""
 	}
-	p, _ := resolve(u.file, src)
-	if name, ok := u.images[p]; ok {
-		return name
+
+	archivePath, _ := resolve(u.currentFile, src)
+	if existing, ok := u.images[archivePath]; ok {
+		return existing
 	}
-	if _, ok := u.book.Files[p]; !ok {
-		u.warn = append(u.warn, "resim bulunamadı: "+p)
+
+	if _, ok := u.book.Files[archivePath]; !ok {
+		u.warn = append(u.warn, "image not found: "+archivePath)
 		return ""
 	}
-	ext := strings.ToLower(path.Ext(p))
-	base := safeName(strings.TrimSuffix(path.Base(p), path.Ext(p)))
-	if p == u.book.Cover {
+
+	ext := strings.ToLower(path.Ext(archivePath))
+	base := safeName(strings.TrimSuffix(path.Base(archivePath), path.Ext(archivePath)))
+	if archivePath == u.book.Cover {
 		base = "cover"
 	}
-	name := "images/" + base + ext
-	for i := 2; u.used[name]; i++ {
-		name = fmt.Sprintf("images/%s-%d%s", base, i, ext)
+
+	// Ensure unique filename in images/ if different source folders share a filename
+	outName := "images/" + base + ext
+	for suffix := 2; u.usedNames[outName]; suffix++ {
+		outName = fmt.Sprintf("images/%s-%d%s", base, suffix, ext)
 	}
-	u.images[p], u.used[name] = name, true
-	return name
+
+	u.images[archivePath] = outName
+	u.usedNames[outName] = true
+	return outName
 }
 
-func (u *unpacker) small(src string) bool {
-	p, _ := resolve(u.file, src)
-	data, err := u.book.Read(p)
+// isSmallImage returns true when an image's height is 80px or less (likely a small ornament).
+func (u *unpacker) isSmallImage(src string) bool {
+	archivePath, _ := resolve(u.currentFile, src)
+	data, err := u.book.Read(archivePath)
 	if err != nil {
 		return false
 	}
-	c, _, err := image.DecodeConfig(bytes.NewReader(data))
-	return err == nil && c.Height <= 80
+
+	config, _, err := image.DecodeConfig(bytes.NewReader(data))
+	return err == nil && config.Height <= 80
 }
 
-// writeFonts gömülü fontları çıkarır; karıştırılmış olanlar kullanılamaz.
+// writeFonts extracts un-obfuscated embedded fonts into the fonts/ output directory.
+// Obfuscated fonts cannot be reused cleanly without the original book's key, so they are skipped.
 func (u *unpacker) writeFonts() (int, error) {
-	n := 0
-	seen := map[string]bool{}
-	for _, f := range u.book.Fonts {
-		if u.book.Scrambled[f] {
-			u.warn = append(u.warn, "karıştırılmış (obfuscated) font atlandı: "+path.Base(f))
+	writtenCount := 0
+	seenLower := map[string]bool{}
+
+	for _, fontPath := range u.book.Fonts {
+		if u.book.Scrambled[fontPath] {
+			u.warn = append(u.warn, "skipped obfuscated font: "+path.Base(fontPath))
 			continue
 		}
-		data, err := u.book.Read(f)
+
+		data, err := u.book.Read(fontPath)
 		if err != nil {
 			u.warn = append(u.warn, err.Error())
 			continue
 		}
-		ext := path.Ext(f)
-		base := safeName(strings.TrimSuffix(path.Base(f), ext))
-		name := base + ext
-		for i := 2; seen[strings.ToLower(name)]; i++ {
-			name = fmt.Sprintf("%s-%d%s", base, i, ext)
+
+		ext := path.Ext(fontPath)
+		base := safeName(strings.TrimSuffix(path.Base(fontPath), ext))
+		outName := base + ext
+		for suffix := 2; seenLower[strings.ToLower(outName)]; suffix++ {
+			outName = fmt.Sprintf("%s-%d%s", base, suffix, ext)
 		}
-		seen[strings.ToLower(name)] = true
-		if err := os.MkdirAll(filepath.Join(u.out, "fonts"), 0o755); err != nil {
-			return n, err
+		seenLower[strings.ToLower(outName)] = true
+
+		fontsDir := filepath.Join(u.outDir, "fonts")
+		if err := os.MkdirAll(fontsDir, 0o755); err != nil {
+			return writtenCount, err
 		}
-		if err := os.WriteFile(filepath.Join(u.out, "fonts", name), data, 0o644); err != nil {
-			return n, err
+		if err := os.WriteFile(filepath.Join(fontsDir, outName), data, 0o644); err != nil {
+			return writtenCount, err
 		}
-		n++
+		writtenCount++
 	}
-	return n, nil
+
+	return writtenCount, nil
 }
 
-// safeName dosya adını harf, rakam, - ve _ ile sınırlar.
+// safeName restricts a filename stem to letters, digits, '-' and '_'.
 func safeName(s string) string {
-	s = strings.Map(func(r rune) rune {
+	cleaned := strings.Map(func(r rune) rune {
 		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_' {
 			return r
 		}
 		return '_'
 	}, s)
-	if s == "" {
+
+	if cleaned == "" {
 		return "file"
 	}
-	return s
+	return cleaned
 }

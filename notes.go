@@ -1,4 +1,4 @@
-// notes.go: dipnot tespiti ve gövdeleri.
+// notes.go: Footnote link detection and footnote body extraction.
 package main
 
 import (
@@ -9,89 +9,124 @@ import (
 	"golang.org/x/net/html"
 )
 
-var noteTextRe = regexp.MustCompile(`^[\[(]?(\d{1,4}|\*{1,3}|†|‡)[\])]?$`)
+var noteLinkTextRe = regexp.MustCompile(`^[\[(]?(\d{1,4}|\*{1,3}|†|‡)[\])]?$`)
 
+// findNotes scans all spine HTML documents to pair footnote reference links (<a>)
+// with their target footnote block containers.
 func (u *unpacker) findNotes(docs map[string]*html.Node) {
-	ids := map[string]*html.Node{}
-	for file, d := range docs {
-		each(d, func(n *html.Node) {
-			if id := attr(n, "id"); id != "" {
-				ids[file+"#"+id] = n
+	// Index every element with an "id" attribute across all spine documents
+	elementsByID := map[string]*html.Node{}
+	for filePath, doc := range docs {
+		each(doc, func(node *html.Node) {
+			if id := attr(node, "id"); id != "" {
+				elementsByID[filePath+"#"+id] = node
 			}
 		})
 	}
-	inNote := func(n *html.Node) bool {
-		for ; n != nil; n = n.Parent {
-			if u.notes[n] {
+
+	isInsideNote := func(node *html.Node) bool {
+		for cur := node; cur != nil; cur = cur.Parent {
+			if u.noteBodies[cur] {
 				return true
 			}
 		}
 		return false
 	}
-	bodies := map[*html.Node]string{}
-	for _, file := range u.book.Spine {
-		d := docs[file]
-		if d == nil {
+
+	noteIDByNode := map[*html.Node]string{}
+
+	for _, filePath := range u.book.Spine {
+		doc := docs[filePath]
+		if doc == nil {
 			continue
 		}
-		each(d, func(a *html.Node) {
-			if a.Data != "a" || a.Type != html.ElementNode || inNote(a) {
+
+		each(doc, func(anchor *html.Node) {
+			if anchor.Type != html.ElementNode || anchor.Data != "a" || isInsideNote(anchor) {
 				return
 			}
-			isRef := attr(a, "epub:type") == "noteref"
-			if !strings.Contains(attr(a, "href"), "#") || (!isRef && !noteTextRe.MatchString(textOf(a))) {
+
+			href := attr(anchor, "href")
+			if !strings.Contains(href, "#") {
 				return
 			}
-			f, frag := resolve(file, attr(a, "href"))
-			t := ids[f+"#"+frag]
-			for t != nil && !(t.Type == html.ElementNode && blockTags[t.Data]) {
-				t = t.Parent
-			}
-			if t == nil || t.Data == "body" || (len(t.Data) == 2 && t.Data[0] == 'h') || inNote(t) && bodies[t] == "" {
+
+			isExplicitNoteRef := attr(anchor, "epub:type") == "noteref"
+			if !isExplicitNoteRef && !noteLinkTextRe.MatchString(textOf(anchor)) {
 				return
 			}
-			for p := a; p != nil; p = p.Parent {
-				if p == t {
+
+			targetFile, fragment := resolve(filePath, href)
+			targetBlock := elementsByID[targetFile+"#"+fragment]
+
+			// Walk up to the enclosing block-level element that holds the footnote text
+			for targetBlock != nil && !(targetBlock.Type == html.ElementNode && blockTags[targetBlock.Data]) {
+				targetBlock = targetBlock.Parent
+			}
+
+			//? Reject invalid targets: missing, <body>, headings, or elements nested inside a different note
+			if targetBlock == nil ||
+				targetBlock.Data == "body" ||
+				(len(targetBlock.Data) == 2 && targetBlock.Data[0] == 'h') ||
+				(isInsideNote(targetBlock) && noteIDByNode[targetBlock] == "") {
+				return
+			}
+
+			//? Ignore self-links where the anchor is already inside its own target block
+			for ancestor := anchor; ancestor != nil; ancestor = ancestor.Parent {
+				if ancestor == targetBlock {
 					return
 				}
 			}
-			id := bodies[t]
-			if id == "" {
-				// Not, hedef bağlantının kendisiyle başlamıyorsa ve çok uzunsa not sayma.
-				if len(textOf(t)) > 3000 {
+
+			noteID := noteIDByNode[targetBlock]
+			if noteID == "" {
+				//? Skip overly long containers; likely a section/chapter anchor rather than a footnote
+				if len(textOf(targetBlock)) > 3000 {
 					return
 				}
-				id = strconv.Itoa(len(u.list) + 1)
-				bodies[t], u.notes[t] = id, true
-				u.list = append(u.list, struct {
-					file string
-					node *html.Node
-					id   string
-				}{f, t, id})
+
+				noteID = strconv.Itoa(len(u.noteList) + 1)
+				noteIDByNode[targetBlock] = noteID
+				u.noteBodies[targetBlock] = true
+				u.noteList = append(u.noteList, footnoteItem{
+					file: targetFile,
+					node: targetBlock,
+					id:   noteID,
+				})
 			}
-			u.refs[a] = id
+
+			u.noteRefs[anchor] = noteID
 		})
 	}
 }
 
-var noteMarkRe = regexp.MustCompile(`^(<sup>)?(\[\^\d+\]|\\?\[?(\d{1,4}|(\\\*){1,3}|†|‡)[\]).]?)(</sup>)?\s*`)
+var leadingNoteMarkRe = regexp.MustCompile(`^(<sup>)?(\[\^\d+\]|\\?\[?(\d{1,4}|(\\\*){1,3}|†|‡)[\]).]?)(</sup>)?\s*`)
 
-// noteText dipnot gövdesini tek satırlık Markdown'a çevirir.
-func (u *unpacker) noteText(file string, n *html.Node) string {
-	u.file = file
-	delete(u.notes, n) // gezici not gövdelerini atlar; bunu gezsin
-	defer func() { u.notes[n] = true }()
-	w := &walker{u: u}
-	w.block(n, ctx{})
+// noteText converts a footnote's HTML node into a single-line Markdown string.
+func (u *unpacker) noteText(filePath string, noteNode *html.Node) string {
+	u.currentFile = filePath
+
+	// Temporarily unmark this node so the walker processes it instead of skipping it
+	delete(u.noteBodies, noteNode)
+	defer func() { u.noteBodies[noteNode] = true }()
+
+	walker := &walker{unpacker: u}
+	walker.block(noteNode, walkContext{})
+
 	var parts []string
-	for _, b := range w.blocks {
-		if len(b.Runs) > 0 {
-			parts = append(parts, strings.ReplaceAll(inlineMD(b.Runs), "\\\n", " "))
+	for _, block := range walker.blocks {
+		if len(block.Runs) > 0 {
+			parts = append(parts, strings.ReplaceAll(inlineMD(block.Runs), "\\\n", " "))
 		}
 	}
+
 	text := strings.Join(parts, " ")
-	if text == "" { // örn. display:none ile gizlenmiş not
-		text = escapeText(textOf(n))
+	if text == "" {
+		// Fallback for footnotes hidden via CSS (e.g., display: none)
+		text = escapeText(textOf(noteNode))
 	}
-	return noteMarkRe.ReplaceAllString(text, "") // geri dönüş numarasını at
+
+	// Strip any leading back-link number/symbol (e.g., "1. ", "[1] ")
+	return leadingNoteMarkRe.ReplaceAllString(text, "")
 }
