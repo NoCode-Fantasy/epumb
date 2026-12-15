@@ -1,8 +1,9 @@
 // assets.go: Image registration, decorative image filtering, and font extraction.
-package main
+package unpack
 
 import (
 	"bytes"
+	"epubmd/internal/epub"
 	"fmt"
 	"image"
 	_ "image/gif"
@@ -12,7 +13,6 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
-	"unicode"
 )
 
 // registerImage resolves an image src relative to the current HTML file,
@@ -23,7 +23,7 @@ func (u *unpacker) registerImage(src string) string {
 		return ""
 	}
 
-	archivePath, _ := resolve(u.currentFile, src)
+	archivePath, _ := epub.Resolve(u.currentFile, src)
 	if existing, ok := u.images[archivePath]; ok {
 		return existing
 	}
@@ -34,7 +34,7 @@ func (u *unpacker) registerImage(src string) string {
 	}
 
 	ext := strings.ToLower(path.Ext(archivePath))
-	base := safeName(strings.TrimSuffix(path.Base(archivePath), path.Ext(archivePath)))
+	base := epub.SafeName(strings.TrimSuffix(path.Base(archivePath), path.Ext(archivePath)))
 	if archivePath == u.book.Cover {
 		base = "cover"
 	}
@@ -52,7 +52,7 @@ func (u *unpacker) registerImage(src string) string {
 
 // isSmallImage returns true when an image's height is 80px or less (likely a small ornament).
 func (u *unpacker) isSmallImage(src string) bool {
-	archivePath, _ := resolve(u.currentFile, src)
+	archivePath, _ := epub.Resolve(u.currentFile, src)
 	data, err := u.book.Read(archivePath)
 	if err != nil {
 		return false
@@ -81,7 +81,7 @@ func (u *unpacker) writeFonts() (int, error) {
 		}
 
 		ext := path.Ext(fontPath)
-		base := safeName(strings.TrimSuffix(path.Base(fontPath), ext))
+		base := epub.SafeName(strings.TrimSuffix(path.Base(fontPath), ext))
 		outName := base + ext
 		for suffix := 2; seenLower[strings.ToLower(outName)]; suffix++ {
 			outName = fmt.Sprintf("%s-%d%s", base, suffix, ext)
@@ -99,19 +99,4 @@ func (u *unpacker) writeFonts() (int, error) {
 	}
 
 	return writtenCount, nil
-}
-
-// safeName restricts a filename stem to letters, digits, '-' and '_'.
-func safeName(s string) string {
-	cleaned := strings.Map(func(r rune) rune {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_' {
-			return r
-		}
-		return '_'
-	}, s)
-
-	if cleaned == "" {
-		return "file"
-	}
-	return cleaned
 }

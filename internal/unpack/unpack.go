@@ -1,8 +1,10 @@
 // unpack.go: Converts an EPUB archive into book.md + images/ (+ optional removed.md and fonts/).
-package main
+package unpack
 
 import (
 	"bytes"
+	"epubmd/internal/epub"
+	"epubmd/internal/markdown"
 	"fmt"
 	"os"
 	"path"
@@ -10,7 +12,6 @@ import (
 	"regexp"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -25,7 +26,7 @@ type Options struct {
 	Fonts   bool
 }
 
-var validActions = map[string]bool{
+var ValidActions = map[string]bool{
 	"break": true, "quote": true, "epigraph": true, "center": true, "right": true,
 	"plain": true, "h1": true, "h2": true, "h3": true, "drop": true,
 }
@@ -42,7 +43,7 @@ type footnoteItem struct {
 }
 
 type unpacker struct {
-	book        *Book
+	book        *epub.Book
 	opt         Options
 	sheet       *Sheet
 	outDir      string
@@ -132,25 +133,9 @@ func isBlock(node *html.Node) bool {
 	return false
 }
 
-func quote(s string) string {
-	if strings.ContainsAny(s, ":#\"\n") {
-		return strconv.Quote(strings.ReplaceAll(s, "\n", " "))
-	}
-	return s
-}
-
-func unquote(s string) string {
-	if strings.HasPrefix(s, `"`) {
-		if unquoted, err := strconv.Unquote(s); err == nil {
-			return unquoted
-		}
-	}
-	return s
-}
-
 // Unpack extracts an EPUB file into a clean Markdown folder structure.
 func Unpack(inputPath, outputDir string, opt Options) error {
-	book, err := OpenBook(inputPath)
+	book, err := epub.OpenBook(inputPath)
 	if err != nil {
 		return err
 	}
@@ -218,8 +203,8 @@ func Unpack(inputPath, outputDir string, opt Options) error {
 		coverName = u.registerImage(path.Base(book.Cover))
 	}
 
-	var mainBlocks []Block
-	var removedBlocks []Block
+	var mainBlocks []markdown.Block
+	var removedBlocks []markdown.Block
 	var removedNames []string
 	prevWasShort := false
 
@@ -241,10 +226,10 @@ func Unpack(inputPath, outputDir string, opt Options) error {
 		}
 
 		walker := &walker{unpacker: u}
-		walker.block(bodyNode, walkContext{style: Style{Size: 1}})
+		walker.Block(bodyNode, walkContext{style: Style{Size: 1}})
 
 		// Strip duplicate cover image blocks from the text flow
-		blocks := slices.DeleteFunc(walker.blocks, func(b Block) bool {
+		blocks := slices.DeleteFunc(walker.blocks, func(b markdown.Block) bool {
 			return b.Kind == "img" && b.Src == coverName
 		})
 		blocks = dropEdgeBreaks(blocks)
@@ -257,7 +242,7 @@ func Unpack(inputPath, outputDir string, opt Options) error {
 
 		if reason := u.nonBookReason(filePath, tocLabel, blocks); reason != "" && !opt.KeepAll {
 			removedBlocks = append(removedBlocks, blocks...)
-			removedBlocks = append(removedBlocks, Block{Kind: "page"})
+			removedBlocks = append(removedBlocks, markdown.Block{Kind: "page"})
 			removedNames = append(removedNames, fmt.Sprintf("%s (%s)", path.Base(filePath), reason))
 			continue
 		}
@@ -265,13 +250,13 @@ func Unpack(inputPath, outputDir string, opt Options) error {
 		// Preserve explicit page breaks around short headingless sections
 		isShort := textRuneCount(blocks) < 600
 		if blocks[0].Kind != "h" && len(mainBlocks) > 0 && (isShort || prevWasShort) {
-			mainBlocks = append(mainBlocks, Block{Kind: "page"})
+			mainBlocks = append(mainBlocks, markdown.Block{Kind: "page"})
 		}
 		prevWasShort = isShort
 		mainBlocks = append(mainBlocks, dropEdgeBreaks(blocks)...)
 	}
 
-	promoteBackMatter(mainBlocks, book.Meta["language"])
+	PromoteBackMatter(mainBlocks, book.Meta["language"])
 	if book.Meta["title"] == "" {
 		// Fall back to filename because pack requires a non-empty title
 		book.Meta["title"] = strings.TrimSuffix(filepath.Base(inputPath), filepath.Ext(inputPath))
@@ -280,7 +265,7 @@ func Unpack(inputPath, outputDir string, opt Options) error {
 	// Step 4: Render Markdown strings (frontmatter, body blocks, footnotes)
 	mdText := u.renderBookMarkdown(mainBlocks, coverName)
 	var removedBuf strings.Builder
-	writeBlocks(&removedBuf, removedBlocks)
+	markdown.WriteBlocks(&removedBuf, removedBlocks)
 
 	// Step 5: Write images, optional fonts, removed.md, and atomically commit book.md
 	if err := os.MkdirAll(filepath.Join(outputDir, "images"), 0o755); err != nil {
@@ -319,14 +304,14 @@ func Unpack(inputPath, outputDir string, opt Options) error {
 	return nil
 }
 
-func (u *unpacker) renderBookMarkdown(mainBlocks []Block, coverName string) string {
+func (u *unpacker) renderBookMarkdown(mainBlocks []markdown.Block, coverName string) string {
 	var out strings.Builder
 	out.WriteString("---\n")
 
 	metaKeys := []string{"title", "author", "language", "series", "series_index", "publisher", "identifier"}
 	for _, key := range metaKeys {
 		if val := u.book.Meta[key]; val != "" {
-			fmt.Fprintf(&out, "%s: %s\n", key, quote(val))
+			fmt.Fprintf(&out, "%s: %s\n", key, markdown.Quote(val))
 		}
 	}
 	if coverName != "" {
@@ -334,7 +319,7 @@ func (u *unpacker) renderBookMarkdown(mainBlocks []Block, coverName string) stri
 	}
 	out.WriteString("---\n\n")
 
-	writeBlocks(&out, mainBlocks)
+	markdown.WriteBlocks(&out, mainBlocks)
 
 	for _, note := range u.noteList {
 		fmt.Fprintf(&out, "[^%s]: %s\n\n", note.id, u.noteText(note.file, note.node))
@@ -361,7 +346,7 @@ func (u *unpacker) writeReferencedImages(mdText string) (int, error) {
 	return writtenCount, nil
 }
 
-func (u *unpacker) printSummary(mdPath string, mainBlocks []Block, imageCount, fontCount int, removedNames []string) {
+func (u *unpacker) printSummary(mdPath string, mainBlocks []markdown.Block, imageCount, fontCount int, removedNames []string) {
 	headingCounts := map[int]int{}
 	breakCount := 0
 	for _, block := range mainBlocks {

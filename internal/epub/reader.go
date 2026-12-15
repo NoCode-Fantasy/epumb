@@ -1,5 +1,5 @@
-// epub.go: Reads the EPUB container (metadata, OPF manifest, spine, NCX table of contents).
-package main
+// reader.go: Reads the EPUB container (metadata, OPF manifest, spine, NCX table of contents).
+package epub
 
 import (
 	"archive/zip"
@@ -64,8 +64,8 @@ func (b *Book) decodeXML(name string, targetStruct any) error {
 	return decoder.Decode(targetStruct)
 }
 
-// resolve converts a relative href (relative to baseFile) into an archive path and fragment.
-func resolve(baseFile, href string) (filePath, fragment string) {
+// Resolve converts a relative href (relative to baseFile) into an archive path and fragment.
+func Resolve(baseFile, href string) (filePath, fragment string) {
 	href, fragment, _ = strings.Cut(href, "#")
 	if unescaped, err := url.PathUnescape(href); err == nil {
 		href = unescaped
@@ -183,11 +183,11 @@ func OpenBook(filePath string) (*Book, error) {
 	navPath := ""
 
 	for _, item := range opf.Items {
-		itemPath, _ := resolve(opfPath, item.Href)
+		itemPath, _ := Resolve(opfPath, item.Href)
 		hrefByID[item.ID] = itemPath
 
 		ext := strings.ToLower(path.Ext(itemPath))
-		if fontTypes[ext] != "" {
+		if FontTypes[ext] != "" {
 			book.Fonts = append(book.Fonts, itemPath)
 		}
 		if item.Type == "text/css" {
@@ -220,7 +220,7 @@ func OpenBook(filePath string) (*Book, error) {
 		var walkNav func([]navPoint)
 		walkNav = func(points []navPoint) {
 			for _, point := range points {
-				targetFile, _ := resolve(ncxPath, point.Src.Src)
+				targetFile, _ := Resolve(ncxPath, point.Src.Src)
 				// Only keep the first TOC label associated with each file
 				if book.TOC[targetFile] == "" {
 					book.TOC[targetFile] = strings.TrimSpace(point.Label)

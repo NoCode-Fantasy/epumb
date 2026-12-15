@@ -1,9 +1,10 @@
-// md.go: Intermediate Markdown model (blocks/runs), serializer, and parser.
-package main
+// markdown.go: Intermediate Markdown model (blocks/runs), serializer, and parser.
+package markdown
 
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -42,8 +43,26 @@ type Doc struct {
 	Warn   []string
 }
 
-// plainText extracts unformatted text from runs, collapsing line breaks into spaces.
-func plainText(runs []Run) string {
+// Quote wraps a frontmatter metadata value in quotes if it contains special YAML characters.
+func Quote(s string) string {
+	if strings.ContainsAny(s, ":#\"\n") {
+		return strconv.Quote(strings.ReplaceAll(s, "\n", " "))
+	}
+	return s
+}
+
+// Unquote removes surrounding double quotes from a frontmatter metadata value.
+func Unquote(s string) string {
+	if strings.HasPrefix(s, `"`) {
+		if unquoted, err := strconv.Unquote(s); err == nil {
+			return unquoted
+		}
+	}
+	return s
+}
+
+// PlainText extracts unformatted text from runs, collapsing line breaks into spaces.
+func PlainText(runs []Run) string {
 	var builder strings.Builder
 	for _, run := range runs {
 		if run.Text == "\n" {
@@ -68,8 +87,8 @@ func sameStyle(a, b Run) bool {
 
 var spaceRe = regexp.MustCompile(`[ \t\r\n\f]+`)
 
-// normalize merges adjacent runs with identical styles, collapses whitespace, and trims edges.
-func normalize(runs []Run) []Run {
+// Normalize merges adjacent runs with identical styles, collapses whitespace, and trims edges.
+func Normalize(runs []Run) []Run {
 	var out []Run
 
 	for _, run := range runs {
@@ -120,8 +139,8 @@ func normalize(runs []Run) []Run {
 	return out
 }
 
-// escapeText escapes Markdown-significant punctuation so literal characters survive round-trips.
-func escapeText(s string) string {
+// EscapeText escapes Markdown-significant punctuation so literal characters survive round-trips.
+func EscapeText(s string) string {
 	runes := []rune(s)
 	var builder strings.Builder
 
@@ -143,15 +162,15 @@ func escapeText(s string) string {
 	return builder.String()
 }
 
-// writeAll writes multiple string parts sequentially without intermediate concatenation.
-func writeAll(builder *strings.Builder, parts ...string) {
+// WriteAll writes multiple string parts sequentially without intermediate concatenation.
+func WriteAll(builder *strings.Builder, parts ...string) {
 	for _, part := range parts {
 		builder.WriteString(part)
 	}
 }
 
-// inlineMD serializes a slice of Runs into inline Markdown syntax.
-func inlineMD(runs []Run) string {
+// InlineMD serializes a slice of Runs into inline Markdown syntax.
+func InlineMD(runs []Run) string {
 	var builder strings.Builder
 
 	for _, run := range runs {
@@ -192,7 +211,7 @@ func inlineMD(runs []Run) string {
 				}
 			}
 
-			writeAll(&builder, lead, openTags, escapeText(core), closeTags, trail)
+			WriteAll(&builder, lead, openTags, EscapeText(core), closeTags, trail)
 		}
 	}
 
@@ -214,8 +233,8 @@ func guardBlockStart(line string) string {
 	return line
 }
 
-// writeBlocks serializes Blocks into Markdown, grouping adjacent blocks with the same Wrap into one ::: fence.
-func writeBlocks(builder *strings.Builder, blocks []Block) {
+// WriteBlocks serializes Blocks into Markdown, grouping adjacent blocks with the same Wrap into one ::: fence.
+func WriteBlocks(builder *strings.Builder, blocks []Block) {
 	currentWrap := ""
 	prevKind := ""
 
@@ -245,13 +264,13 @@ func writeBlocks(builder *strings.Builder, blocks []Block) {
 				}
 			}
 			hashes := strings.Repeat("#", block.Level)
-			fmt.Fprintf(builder, "%s %s%s\n\n", hashes, escapeText(plainText(block.Runs)), inlineMD(noteRuns))
+			fmt.Fprintf(builder, "%s %s%s\n\n", hashes, EscapeText(PlainText(block.Runs)), InlineMD(noteRuns))
 
 		case "p":
-			writeAll(builder, guardBlockStart(inlineMD(block.Runs)), "\n\n")
+			WriteAll(builder, guardBlockStart(InlineMD(block.Runs)), "\n\n")
 
 		case "li":
-			writeAll(builder, "- ", inlineMD(block.Runs), "\n")
+			WriteAll(builder, "- ", InlineMD(block.Runs), "\n")
 
 		case "break":
 			builder.WriteString("* * *\n\n")
@@ -264,7 +283,7 @@ func writeBlocks(builder *strings.Builder, blocks []Block) {
 
 		case "table":
 			for _, row := range block.Rows {
-				writeAll(builder, "| ", strings.Join(row, " | "), " |\n")
+				WriteAll(builder, "| ", strings.Join(row, " | "), " |\n")
 			}
 			builder.WriteByte('\n')
 		}
@@ -284,8 +303,8 @@ var (
 	headRe    = regexp.MustCompile(`^(#{1,3})\s+(.*)$`)
 )
 
-// parseInline parses inline Markdown formatting into Runs and reports any unclosed markers.
-func parseInline(src string) (runs []Run, unbalanced bool) {
+// ParseInline parses inline Markdown formatting into Runs and reports any unclosed markers.
+func ParseInline(src string) (runs []Run, unbalanced bool) {
 	var cur Run
 	var text strings.Builder
 
@@ -385,8 +404,8 @@ func hardBreak(line string) bool {
 	return trailingSlashes%2 == 1
 }
 
-// parseMD parses a book.md document (frontmatter, blocks, fenced containers, and footnotes).
-func parseMD(src string) Doc {
+// ParseMD parses a book.md document (frontmatter, blocks, fenced containers, and footnotes).
+func ParseMD(src string) Doc {
 	doc := Doc{
 		Meta:  map[string]string{},
 		Notes: map[string][]Run{},
@@ -402,7 +421,7 @@ func parseMD(src string) Doc {
 	if len(lines) > 0 && lines[0] == "---" {
 		for lineIdx = 1; lineIdx < len(lines) && lines[lineIdx] != "---"; lineIdx++ {
 			if key, val, ok := strings.Cut(lines[lineIdx], ":"); ok {
-				doc.Meta[strings.TrimSpace(key)] = unquote(strings.TrimSpace(val))
+				doc.Meta[strings.TrimSpace(key)] = Unquote(strings.TrimSpace(val))
 			}
 		}
 		lineIdx++
@@ -414,11 +433,11 @@ func parseMD(src string) Doc {
 	pendingKind := "p"
 
 	parseLineInline := func(raw string, lineNum int) []Run {
-		runs, unbalanced := parseInline(raw)
+		runs, unbalanced := ParseInline(raw)
 		if unbalanced {
 			doc.Warn = append(doc.Warn, fmt.Sprintf("line %d: unclosed _ / ** / <u> marker", lineNum))
 		}
-		return normalize(runs)
+		return Normalize(runs)
 	}
 
 	currentWrap := func() string {
@@ -440,7 +459,7 @@ func parseMD(src string) Doc {
 					// Replace the trailing '\' from the previous line with an explicit "\n"
 					trimmed := strings.TrimSuffix(joined.String(), `\`)
 					joined.Reset()
-					writeAll(&joined, trimmed, "\n")
+					WriteAll(&joined, trimmed, "\n")
 				} else {
 					joined.WriteByte(' ')
 				}

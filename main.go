@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"epubmd/internal/pack"
+	"epubmd/internal/unpack"
 	"flag"
 	"fmt"
 	"io"
@@ -96,7 +98,7 @@ func run(args []string) error {
 }
 
 func runUnpack(flags *flag.FlagSet, args []string) error {
-	options := Options{
+	options := unpack.Options{
 		Map: map[string]string{},
 	}
 
@@ -116,7 +118,7 @@ func runUnpack(flags *flag.FlagSet, args []string) error {
 			continue
 		}
 		className, action, found := strings.Cut(pair, "=")
-		if !found || !validActions[action] {
+		if !found || !unpack.ValidActions[action] {
 			return fmt.Errorf("%w: invalid -map entry %q", errUsage, pair)
 		}
 		options.Map[className] = action
@@ -131,11 +133,11 @@ func runUnpack(flags *flag.FlagSet, args []string) error {
 		}
 	}
 
-	return Unpack(inputPath, outputDir, options)
+	return unpack.Unpack(inputPath, outputDir, options)
 }
 
 func runPack(flags *flag.FlagSet, args []string) error {
-	var options PackOptions
+	var options pack.PackOptions
 	flags.IntVar(&options.JPEGQuality, "jpeg-quality", 0, "")
 
 	inputPath, outputPath, err := parseArgs(flags, args)
@@ -157,5 +159,5 @@ func runPack(flags *flag.FlagSet, args []string) error {
 		outputPath = strings.TrimSuffix(absPath, ".zip") + ".clean.epub"
 	}
 
-	return Pack(inputPath, outputPath, options)
+	return pack.Pack(inputPath, outputPath, options)
 }

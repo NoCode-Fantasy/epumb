@@ -4,6 +4,10 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/xml"
+	"epubmd/internal/epub"
+	"epubmd/internal/markdown"
+	"epubmd/internal/pack"
+	"epubmd/internal/unpack"
 	"image"
 	"image/jpeg"
 	"io"
@@ -44,17 +48,17 @@ End<sup>2</sup>.
 `
 
 func TestMarkdownRoundTrip(t *testing.T) {
-	doc := parseMD(sampleMarkdown)
+	doc := markdown.ParseMD(sampleMarkdown)
 	if len(doc.Warn) != 0 {
 		t.Fatal(doc.Warn)
 	}
 
 	var firstOut strings.Builder
-	writeBlocks(&firstOut, doc.Blocks)
+	markdown.WriteBlocks(&firstOut, doc.Blocks)
 
-	reparsed := parseMD(firstOut.String())
+	reparsed := markdown.ParseMD(firstOut.String())
 	var secondOut strings.Builder
-	writeBlocks(&secondOut, reparsed.Blocks)
+	markdown.WriteBlocks(&secondOut, reparsed.Blocks)
 
 	if firstOut.String() != secondOut.String() {
 		t.Errorf("round-trip unstable:\n%s\n---\n%s", firstOut.String(), secondOut.String())
@@ -76,7 +80,7 @@ func TestMarkdownRoundTrip(t *testing.T) {
 }
 
 func TestParseWarnings(t *testing.T) {
-	doc := parseMD("_unclosed\n\n::: quote\n\nx\n")
+	doc := markdown.ParseMD("_unclosed\n\n::: quote\n\nx\n")
 	if len(doc.Warn) != 2 {
 		t.Errorf("expected 2 warnings, got: %v", doc.Warn)
 	}
@@ -136,9 +140,9 @@ func TestUnpackMessy(t *testing.T) {
 	outDir := filepath.Join(dir, "m")
 
 	writeTestZip(t, inPath, messyBookFiles(""))
-	opt := Options{Map: map[string]string{"extract": "break"}}
+	opt := unpack.Options{Map: map[string]string{"extract": "break"}}
 
-	if err := Unpack(inPath, outDir, opt); err != nil {
+	if err := unpack.Unpack(inPath, outDir, opt); err != nil {
 		t.Fatal(err)
 	}
 
@@ -148,7 +152,7 @@ func TestUnpackMessy(t *testing.T) {
 	if !strings.Contains(got, want) || !strings.Contains(got, "[^1]: Footnote text") {
 		t.Errorf("unexpected unpack output:\n%s", got)
 	}
-	if Unpack(inPath, outDir, opt) == nil {
+	if unpack.Unpack(inPath, outDir, opt) == nil {
 		t.Error("existing book.md should not be overwritten")
 	}
 }
@@ -157,7 +161,7 @@ func TestDRMRejected(t *testing.T) {
 	inPath := filepath.Join(t.TempDir(), "d.epub")
 	writeTestZip(t, inPath, messyBookFiles(`<encryption><EncryptedData><EncryptionMethod Algorithm="aes"/></EncryptedData></encryption>`))
 
-	if _, err := OpenBook(inPath); err == nil {
+	if _, err := epub.OpenBook(inPath); err == nil {
 		t.Error("DRM-protected EPUB should be rejected")
 	}
 }
@@ -177,13 +181,13 @@ func generateNoiseJPEG(t *testing.T) []byte {
 
 func TestRecompress(t *testing.T) {
 	data := generateNoiseJPEG(t)
-	small, ok := recompressJPEG(data, 50)
+	small, ok := epub.RecompressJPEG(data, 50)
 	if !ok || len(small) >= len(data) {
 		t.Fatal("expected recompressed JPEG to be smaller")
 	}
 
 	iccSegment := append([]byte{0xff, 0xd8, 0xff, 0xe2, 0, 14}, "ICC_PROFILE\x00"...)
-	out, ok := recompressJPEG(append(iccSegment, data[2:]...), 50)
+	out, ok := epub.RecompressJPEG(append(iccSegment, data[2:]...), 50)
 	if !ok || !bytes.HasPrefix(out, iccSegment) {
 		t.Fatal("ICC color profile should be preserved")
 	}
@@ -208,7 +212,7 @@ func TestPack(t *testing.T) {
 	firstEPUB := filepath.Join(dir, "1.epub")
 	secondEPUB := filepath.Join(dir, "2.epub")
 	for _, outPath := range []string{firstEPUB, secondEPUB} {
-		if err := Pack(srcDir, outPath, PackOptions{}); err != nil {
+		if err := pack.Pack(srcDir, outPath, pack.PackOptions{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -271,8 +275,8 @@ func TestPack(t *testing.T) {
 }
 
 func TestBackMatter(t *testing.T) {
-	doc := parseMD("## Map\n\n# Part\n\n## 1\n\n## Epilogue\n\n## Index\n")
-	promoteBackMatter(doc.Blocks, "en")
+	doc := markdown.ParseMD("## Map\n\n# Part\n\n## 1\n\n## Epilogue\n\n## Index\n")
+	unpack.PromoteBackMatter(doc.Blocks, "en")
 
 	var levels []int
 	for _, block := range doc.Blocks {
@@ -288,9 +292,9 @@ func FuzzParseMD(f *testing.F) {
 	f.Add(sampleMarkdown)
 	f.Add("---\n:::\n[^a]: [^a]\n# [^a]\n| _ |\n")
 	f.Fuzz(func(t *testing.T, s string) {
-		doc := parseMD(s)
-		newPacker(doc).chapters()
+		doc := markdown.ParseMD(s)
+		pack.NewPacker(doc).Chapters()
 		var builder strings.Builder
-		writeBlocks(&builder, doc.Blocks)
+		markdown.WriteBlocks(&builder, doc.Blocks)
 	})
 }

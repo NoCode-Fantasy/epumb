@@ -1,7 +1,8 @@
 // structure.go: Chapter heading detection, non-book page filtering, and back-matter promotion.
-package main
+package unpack
 
 import (
+	"epubmd/internal/markdown"
 	"path"
 	"regexp"
 	"slices"
@@ -41,8 +42,8 @@ func normalizeKey(s, lang string) string {
 }
 
 // retitle replaces a heading block's text while preserving any footnote references attached to it.
-func retitle(heading *Block, newTitle string) {
-	runs := []Run{{Text: newTitle}}
+func retitle(heading *markdown.Block, newTitle string) {
+	runs := []markdown.Run{{Text: newTitle}}
 	for _, run := range heading.Runs {
 		if run.Note != "" {
 			runs = append(runs, run)
@@ -51,11 +52,11 @@ func retitle(heading *Block, newTitle string) {
 	heading.Runs = runs
 }
 
-func textRuneCount(blocks []Block) int {
+func textRuneCount(blocks []markdown.Block) int {
 	total := 0
 	for _, block := range blocks {
 		if block.Kind == "p" || block.Kind == "li" {
-			total += utf8.RuneCountInString(plainText(block.Runs))
+			total += utf8.RuneCountInString(markdown.PlainText(block.Runs))
 		}
 	}
 	return total
@@ -63,10 +64,10 @@ func textRuneCount(blocks []Block) int {
 
 // sectionHeading determines the main heading of a spine file, normalizes heading levels,
 // merges consecutive split headings, and moves the heading to the top when appropriate.
-func (u *unpacker) sectionHeading(blocks []Block, tocLabel string) []Block {
+func (u *unpacker) sectionHeading(blocks []markdown.Block, tocLabel string) []markdown.Block {
 	lang := u.book.Meta["language"]
 	isShortPage := textRuneCount(blocks) < 200
-	firstHeadingIdx := slices.IndexFunc(blocks, func(b Block) bool { return b.Kind == "h" })
+	firstHeadingIdx := slices.IndexFunc(blocks, func(b markdown.Block) bool { return b.Kind == "h" })
 
 	// Step 1: Normalize heading levels across the file
 	seenH1 := false
@@ -94,12 +95,12 @@ func (u *unpacker) sectionHeading(blocks []Block, tocLabel string) []Block {
 
 	// Step 2: If no HTML heading tags exist, try promoting the opening paragraph or using the TOC label
 	if firstHeadingIdx < 0 {
-		findCandidate := func(matchFn func(Block) bool) int {
+		findCandidate := func(matchFn func(markdown.Block) bool) int {
 			for i, block := range blocks {
 				if block.Kind != "p" {
 					continue
 				}
-				length := utf8.RuneCountInString(plainText(block.Runs))
+				length := utf8.RuneCountInString(markdown.PlainText(block.Runs))
 				if length > 0 && length <= 80 && matchFn(block) {
 					return i
 				}
@@ -109,11 +110,11 @@ func (u *unpacker) sectionHeading(blocks []Block, tocLabel string) []Block {
 		}
 
 		// Prefer a paragraph matching the TOC label; otherwise look for large text (>= 1.4em)
-		candidateIdx := findCandidate(func(b Block) bool {
-			return tocLabel != "" && normalizeKey(plainText(b.Runs), lang) == normalizeKey(tocLabel, lang)
+		candidateIdx := findCandidate(func(b markdown.Block) bool {
+			return tocLabel != "" && normalizeKey(markdown.PlainText(b.Runs), lang) == normalizeKey(tocLabel, lang)
 		})
 		if candidateIdx < 0 {
-			candidateIdx = findCandidate(func(b Block) bool { return b.Size >= 1.4 })
+			candidateIdx = findCandidate(func(b markdown.Block) bool { return b.Size >= 1.4 })
 		}
 
 		switch {
@@ -122,16 +123,16 @@ func (u *unpacker) sectionHeading(blocks []Block, tocLabel string) []Block {
 			if isShortPage && tocLabel != "" {
 				level = 1
 			}
-			blocks[candidateIdx] = Block{
+			blocks[candidateIdx] = markdown.Block{
 				Kind:  "h",
 				Level: level,
-				Runs:  []Run{{Text: plainText(blocks[candidateIdx].Runs)}},
+				Runs:  []markdown.Run{{Text: markdown.PlainText(blocks[candidateIdx].Runs)}},
 			}
 			firstHeadingIdx = candidateIdx
 
 		case tocLabel != "" && textRuneCount(blocks) > 0:
 			// Inject a synthetic heading from the TOC label
-			synthetic := Block{Kind: "h", Level: 2, Runs: []Run{{Text: tocLabel}}}
+			synthetic := markdown.Block{Kind: "h", Level: 2, Runs: []markdown.Run{{Text: tocLabel}}}
 			return slices.Insert(blocks, 0, synthetic)
 
 		default:
@@ -145,14 +146,14 @@ func (u *unpacker) sectionHeading(blocks []Block, tocLabel string) []Block {
 
 	mergeEndIdx := firstHeadingIdx + 1
 	for mergeEndIdx < len(blocks) && blocks[mergeEndIdx].Kind == "h" && blocks[mergeEndIdx].Level == heading.Level {
-		joinedTitle := plainText(heading.Runs) + " " + plainText(blocks[mergeEndIdx].Runs)
+		joinedTitle := markdown.PlainText(heading.Runs) + " " + markdown.PlainText(blocks[mergeEndIdx].Runs)
 		heading.Runs = slices.Concat(heading.Runs, blocks[mergeEndIdx].Runs)
 		retitle(&heading, joinedTitle)
 		mergeEndIdx++
 	}
 
 	// Use exact TOC casing/wording if the normalized keys match
-	if tocLabel != "" && normalizeKey(tocLabel, lang) == normalizeKey(plainText(heading.Runs), lang) {
+	if tocLabel != "" && normalizeKey(tocLabel, lang) == normalizeKey(markdown.PlainText(heading.Runs), lang) {
 		retitle(&heading, tocLabel)
 	}
 
@@ -175,7 +176,7 @@ var (
 
 // nonBookReason returns a short reason if the page looks like front/back boilerplate
 // (TOC, copyright, title page, author bio), or "" if it should be kept.
-func (u *unpacker) nonBookReason(filePath, tocLabel string, blocks []Block) string {
+func (u *unpacker) nonBookReason(filePath, tocLabel string, blocks []markdown.Block) string {
 	lang := u.book.Meta["language"]
 	baseName := path.Base(filePath)
 	stem := strings.TrimSuffix(baseName, path.Ext(baseName))
@@ -187,7 +188,7 @@ func (u *unpacker) nonBookReason(filePath, tocLabel string, blocks []Block) stri
 
 	headingText := tocLabel
 	if len(blocks) > 0 && blocks[0].Kind == "h" {
-		headingText = plainText(blocks[0].Runs)
+		headingText = markdown.PlainText(blocks[0].Runs)
 	}
 	if junkHeadRe.MatchString(normalizeKey(headingText, lang)) {
 		return "heading"
@@ -204,7 +205,7 @@ func (u *unpacker) nonBookReason(filePath, tocLabel string, blocks []Block) stri
 		if block.Kind == "table" {
 			return ""
 		}
-		for _, word := range strings.Fields(plainText(block.Runs)) {
+		for _, word := range strings.Fields(markdown.PlainText(block.Runs)) {
 			if !knownWords[normalizeKey(word, lang)] {
 				return ""
 			}
@@ -220,12 +221,12 @@ func (u *unpacker) nonBookReason(filePath, tocLabel string, blocks []Block) stri
 
 // dropEdgeBreaks removes redundant scene breaks at the start/end of sections,
 // adjacent to non-paragraph blocks, or between consecutive blocks of the same wrapper.
-func dropEdgeBreaks(blocks []Block) []Block {
-	isStructuralEdge := func(b Block) bool {
+func dropEdgeBreaks(blocks []markdown.Block) []markdown.Block {
+	isStructuralEdge := func(b markdown.Block) bool {
 		return b.Kind != "p" && b.Kind != "li" && b.Kind != "table"
 	}
 
-	var out []Block
+	var out []markdown.Block
 	for i, block := range blocks {
 		if block.Kind == "break" {
 			if len(out) == 0 || isStructuralEdge(out[len(out)-1]) {
@@ -254,9 +255,9 @@ func dropEdgeBreaks(blocks []Block) []Block {
 // Matches both English and Turkish back-matter section titles.
 var backMatterRe = regexp.MustCompile(`^(sondeyis|sonsoz|epilog|epilogue|ek|ekler|afterword|appendix.*|glossary|sozluk|arsarcanum|tesekkur|acknowledge?ments?)$`)
 
-// promoteBackMatter elevates back-matter chapters (epilogue, appendix, acknowledgments, etc.)
+// PromoteBackMatter elevates back-matter chapters (epilogue, appendix, acknowledgments, etc.)
 // after the final H1 part to top-level H1 so they don't appear nested under the last part in the TOC.
-func promoteBackMatter(blocks []Block, lang string) {
+func PromoteBackMatter(blocks []markdown.Block, lang string) {
 	lastH1Idx := -1
 	for i, block := range blocks {
 		if block.Kind == "h" && block.Level == 1 {
@@ -272,7 +273,7 @@ func promoteBackMatter(blocks []Block, lang string) {
 		if blocks[i].Kind != "h" || blocks[i].Level != 2 {
 			continue
 		}
-		if backMatterRe.MatchString(normalizeKey(plainText(blocks[i].Runs), lang)) {
+		if backMatterRe.MatchString(normalizeKey(markdown.PlainText(blocks[i].Runs), lang)) {
 			inBackMatter = true
 		}
 		if inBackMatter {

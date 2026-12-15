@@ -1,5 +1,5 @@
 // css.go: Extracts semantic styling rules from CSS (italic, bold, underline, alignment, size).
-package main
+package unpack
 
 import (
 	"maps"

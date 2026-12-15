@@ -1,7 +1,9 @@
 // notes.go: Footnote link detection and footnote body extraction.
-package main
+package unpack
 
 import (
+	"epubmd/internal/epub"
+	"epubmd/internal/markdown"
 	"regexp"
 	"strconv"
 	"strings"
@@ -56,7 +58,7 @@ func (u *unpacker) findNotes(docs map[string]*html.Node) {
 				return
 			}
 
-			targetFile, fragment := resolve(filePath, href)
+			targetFile, fragment := epub.Resolve(filePath, href)
 			targetBlock := elementsByID[targetFile+"#"+fragment]
 
 			// Walk up to the enclosing block-level element that holds the footnote text
@@ -112,19 +114,19 @@ func (u *unpacker) noteText(filePath string, noteNode *html.Node) string {
 	defer func() { u.noteBodies[noteNode] = true }()
 
 	walker := &walker{unpacker: u}
-	walker.block(noteNode, walkContext{})
+	walker.Block(noteNode, walkContext{})
 
 	var parts []string
 	for _, block := range walker.blocks {
 		if len(block.Runs) > 0 {
-			parts = append(parts, strings.ReplaceAll(inlineMD(block.Runs), "\\\n", " "))
+			parts = append(parts, strings.ReplaceAll(markdown.InlineMD(block.Runs), "\\\n", " "))
 		}
 	}
 
 	text := strings.Join(parts, " ")
 	if text == "" {
 		// Fallback for footnotes hidden via CSS (e.g., display: none)
-		text = escapeText(textOf(noteNode))
+		text = markdown.EscapeText(textOf(noteNode))
 	}
 
 	// Strip any leading back-link number/symbol (e.g., "1. ", "[1] ")

@@ -4,13 +4,15 @@
 //
 //	OEBPS/content.opf, toc.ncx
 //	OEBPS/text/  styles/  images/  fonts/
-package main
+package pack
 
 import (
 	"archive/zip"
 	"compress/flate"
 	"crypto/sha1"
 	"encoding/xml"
+	"epubmd/internal/epub"
+	"epubmd/internal/markdown"
 	"fmt"
 	"io"
 	"io/fs"
@@ -57,13 +59,6 @@ var imageTypes = map[string]string{
 	".webp": "image/webp",
 }
 
-var fontTypes = map[string]string{
-	".otf":   "font/otf",
-	".ttf":   "font/ttf",
-	".woff":  "font/woff",
-	".woff2": "font/woff2",
-}
-
 // PackOptions configures EPUB packing behavior.
 type PackOptions struct {
 	JPEGQuality int // 0 leaves JPEG images untouched (lossless)
@@ -83,8 +78,8 @@ type chapter struct {
 	notes []string
 }
 
-type packer struct {
-	doc       Doc
+type Packer struct {
+	doc       markdown.Doc
 	images    []string          // source image paths in first-seen order
 	names     map[string]string // source path -> EPUB path (images/name)
 	usedNames map[string]bool
@@ -92,8 +87,8 @@ type packer struct {
 	refSeen   map[string]bool
 }
 
-func newPacker(doc Doc) *packer {
-	return &packer{
+func NewPacker(doc markdown.Doc) *Packer {
+	return &Packer{
 		doc:       doc,
 		names:     map[string]string{},
 		usedNames: map[string]bool{},
@@ -102,18 +97,18 @@ func newPacker(doc Doc) *packer {
 	}
 }
 
-func (p *packer) warn(format string, args ...any) {
+func (p *Packer) warn(format string, args ...any) {
 	p.doc.Warn = append(p.doc.Warn, fmt.Sprintf(format, args...))
 }
 
 // registerImage assigns a unique EPUB path under images/ for a source image path.
-func (p *packer) registerImage(src string) string {
+func (p *Packer) registerImage(src string) string {
 	if existing, ok := p.names[src]; ok {
 		return existing
 	}
 
 	ext := path.Ext(src)
-	base := safeName(strings.TrimSuffix(path.Base(src), ext))
+	base := epub.SafeName(strings.TrimSuffix(path.Base(src), ext))
 	ext = strings.ToLower(ext)
 
 	outName := "images/" + base + ext
@@ -127,11 +122,11 @@ func (p *packer) registerImage(src string) string {
 	return outName
 }
 
-func (p *packer) imgTag(src string) string {
+func (p *Packer) imgTag(src string) string {
 	return fmt.Sprintf(`<img src="../%s" alt=""/>`, escapeXML(p.registerImage(src)))
 }
 
-func (p *packer) noteIndex(id string) int {
+func (p *Packer) noteIndex(id string) int {
 	if p.noteNum[id] == 0 {
 		p.noteNum[id] = len(p.noteNum) + 1
 	}
@@ -139,7 +134,7 @@ func (p *packer) noteIndex(id string) int {
 }
 
 // inlineXHTML renders Runs into XHTML inline markup and tracks footnotes referenced by chapter ch.
-func (p *packer) inlineXHTML(runs []Run, ch *chapter) string {
+func (p *Packer) inlineXHTML(runs []markdown.Run, ch *chapter) string {
 	var builder strings.Builder
 
 	for _, run := range runs {
@@ -194,8 +189,8 @@ func (p *packer) inlineXHTML(runs []Run, ch *chapter) string {
 	return builder.String()
 }
 
-// chapters splits document blocks into separate XHTML chapter files at #, ##, and --- boundaries.
-func (p *packer) chapters() []*chapter {
+// Chapters splits document blocks into separate XHTML chapter files at #, ##, and --- boundaries.
+func (p *Packer) Chapters() []*chapter {
 	var result []*chapter
 	var cur *chapter
 	currentWrap := ""
@@ -255,7 +250,7 @@ func (p *packer) chapters() []*chapter {
 		switch block.Kind {
 		case "h":
 			if block.Level <= 2 && cur.title == "" {
-				cur.title = plainText(block.Runs)
+				cur.title = markdown.PlainText(block.Runs)
 				cur.level = block.Level
 			}
 			fmt.Fprintf(&cur.body, "<h%d>%s</h%d>\n", block.Level, p.inlineXHTML(block.Runs, cur), block.Level)
@@ -281,8 +276,8 @@ func (p *packer) chapters() []*chapter {
 			for _, row := range block.Rows {
 				cur.body.WriteString("<tr>")
 				for _, cell := range row {
-					runs, _ := parseInline(cell)
-					writeAll(&cur.body, "<td>", p.inlineXHTML(runs, cur), "</td>")
+					runs, _ := markdown.ParseInline(cell)
+					markdown.WriteAll(&cur.body, "<td>", p.inlineXHTML(runs, cur), "</td>")
 				}
 				cur.body.WriteString("</tr>\n")
 			}
@@ -362,11 +357,11 @@ func buildTOCTree(entries []tocEntry, renderItem func(tocEntry) (open, close str
 				builder.WriteString(listTags[0])
 				inNestedList = true
 			}
-			writeAll(&builder, open, closeTag)
+			markdown.WriteAll(&builder, open, closeTag)
 
 		default:
 			closePart()
-			writeAll(&builder, open, closeTag)
+			markdown.WriteAll(&builder, open, closeTag)
 		}
 	}
 
@@ -375,7 +370,7 @@ func buildTOCTree(entries []tocEntry, renderItem func(tocEntry) (open, close str
 }
 
 // fontCSS generates @font-face rules from font filenames (inferring bold/italic from the name).
-func (p *packer) fontCSS(fontFiles []string) string {
+func (p *Packer) fontCSS(fontFiles []string) string {
 	var builder strings.Builder
 	seenVariants := map[string]bool{}
 
@@ -488,7 +483,7 @@ func Pack(inputPath, outputPath string, opt PackOptions) error {
 	}
 
 	// Step 2: Parse Markdown, validate required metadata, and split chapters
-	p := newPacker(parseMD(string(mdBytes)))
+	p := NewPacker(markdown.ParseMD(string(mdBytes)))
 	meta := p.doc.Meta
 
 	title := meta["title"]
@@ -513,7 +508,7 @@ func Pack(inputPath, outputPath string, opt PackOptions) error {
 		coverOutName = p.registerImage(coverSrc)
 	}
 
-	chapters := p.chapters()
+	chapters := p.Chapters()
 	if len(chapters) == 0 {
 		return fmt.Errorf("no content found in book.md")
 	}
@@ -526,11 +521,11 @@ func Pack(inputPath, outputPath string, opt PackOptions) error {
 				continue
 			}
 			ext := path.Ext(entry.Name())
-			if fontTypes[strings.ToLower(ext)] == "" {
+			if epub.FontTypes[strings.ToLower(ext)] == "" {
 				continue
 			}
 			stem := strings.TrimSuffix(entry.Name(), ext)
-			if safeName(stem)+ext != entry.Name() {
+			if epub.SafeName(stem)+ext != entry.Name() {
 				return fmt.Errorf("font filename contains spaces or special characters: %s", entry.Name())
 			}
 			fontFiles = append(fontFiles, entry.Name())
@@ -581,7 +576,7 @@ func Pack(inputPath, outputPath string, opt PackOptions) error {
 		}
 
 		if opt.JPEGQuality > 0 && mediaType == "image/jpeg" {
-			if recompressed, ok := recompressJPEG(data, opt.JPEGQuality); ok {
+			if recompressed, ok := epub.RecompressJPEG(data, opt.JPEGQuality); ok {
 				data = recompressed
 				shrunkCount++
 			}
@@ -592,7 +587,7 @@ func Pack(inputPath, outputPath string, opt PackOptions) error {
 			props = "cover-image"
 		}
 		addManifestItem(fmt.Sprintf("img%d", idx), outName, mediaType, props)
-		writer.writeBytes("OEBPS/"+outName, data, bestMethod(data))
+		writer.writeBytes("OEBPS/"+outName, data, epub.BestMethod(data))
 	}
 
 	for idx, fontName := range fontFiles {
@@ -600,9 +595,9 @@ func Pack(inputPath, outputPath string, opt PackOptions) error {
 		if err != nil {
 			return err
 		}
-		mediaType := fontTypes[strings.ToLower(path.Ext(fontName))]
+		mediaType := epub.FontTypes[strings.ToLower(path.Ext(fontName))]
 		addManifestItem(fmt.Sprintf("font%d", idx), "fonts/"+fontName, mediaType, "")
-		writer.writeBytes("OEBPS/fonts/"+fontName, data, bestMethod(data))
+		writer.writeBytes("OEBPS/fonts/"+fontName, data, epub.BestMethod(data))
 	}
 
 	// Step 5: Write cover page (if set), EPUB 3 HTML nav, EPUB 2 NCX, and chapter files

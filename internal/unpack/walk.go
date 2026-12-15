@@ -1,9 +1,10 @@
 // walk.go: Walks an XHTML DOM tree and converts it into intermediate Blocks and Runs.
-package main
+package unpack
 
 import (
 	"regexp"
 	"strings"
+	"epubmd/internal/markdown"
 
 	"golang.org/x/net/html"
 )
@@ -16,19 +17,19 @@ type walkContext struct {
 
 type walker struct {
 	unpacker *unpacker
-	blocks   []Block
+	blocks   []markdown.Block
 }
 
 var sceneBreakRe = regexp.MustCompile(`^[\s*⁂⁑•·~◊♦❖✻✦—–\-#_=+o○●]+$`)
 
 // paragraph finalizes collected inline runs into a Block (image, break, or text block).
-func (w *walker) paragraph(runs []Run, ctx walkContext, kind string) {
-	runs = normalize(runs)
+func (w *walker) paragraph(runs []markdown.Run, ctx walkContext, kind string) {
+	runs = markdown.Normalize(runs)
 	if len(runs) == 0 {
 		return
 	}
 
-	text := plainText(runs)
+	text := markdown.PlainText(runs)
 	imageCount := 0
 	for _, run := range runs {
 		if run.Img != "" {
@@ -40,7 +41,7 @@ func (w *walker) paragraph(runs []Run, ctx walkContext, kind string) {
 	if imageCount > 0 && text == "" {
 		for _, run := range runs {
 			if run.Img != "" {
-				w.blocks = append(w.blocks, Block{Kind: "img", Src: run.Img})
+				w.blocks = append(w.blocks, markdown.Block{Kind: "img", Src: run.Img})
 			}
 		}
 		return
@@ -49,7 +50,7 @@ func (w *walker) paragraph(runs []Run, ctx walkContext, kind string) {
 	// Short ornamental symbol paragraphs (but not a lone "o") become scene breaks
 	hasNonOChar := strings.IndexFunc(text, func(r rune) bool { return r != 'o' && r != ' ' }) >= 0
 	if imageCount == 0 && len(text) <= 24 && sceneBreakRe.MatchString(text) && hasNonOChar {
-		w.blocks = append(w.blocks, Block{Kind: "break"})
+		w.blocks = append(w.blocks, markdown.Block{Kind: "break"})
 		return
 	}
 
@@ -75,10 +76,10 @@ func (w *walker) paragraph(runs []Run, ctx walkContext, kind string) {
 		for i := range runs {
 			runs[i].I = false
 		}
-		runs = normalize(runs)
+		runs = markdown.Normalize(runs)
 	}
 
-	w.blocks = append(w.blocks, Block{
+	w.blocks = append(w.blocks, markdown.Block{
 		Kind: kind,
 		Wrap: wrap,
 		Runs: runs,
@@ -93,11 +94,11 @@ var invisibleCharsReplacer = strings.NewReplacer(
 )
 
 // inline collects styled Runs from an inline HTML subtree.
-func (w *walker) inline(node *html.Node, ctx walkContext, sup, sub bool, runs *[]Run) {
+func (w *walker) inline(node *html.Node, ctx walkContext, sup, sub bool, runs *[]markdown.Run) {
 	switch node.Type {
 	case html.TextNode:
 		cleaned := invisibleCharsReplacer.Replace(node.Data)
-		*runs = append(*runs, Run{
+		*runs = append(*runs, markdown.Run{
 			Text: cleaned,
 			I:    ctx.style.Italic,
 			B:    ctx.style.Bold,
@@ -115,13 +116,13 @@ func (w *walker) inline(node *html.Node, ctx walkContext, sup, sub bool, runs *[
 	}
 
 	if noteID := w.unpacker.noteRefs[node]; noteID != "" {
-		*runs = append(*runs, Run{Note: noteID})
+		*runs = append(*runs, markdown.Run{Note: noteID})
 		return
 	}
 
 	switch node.Data {
 	case "br":
-		*runs = append(*runs, Run{Text: "\n"})
+		*runs = append(*runs, markdown.Run{Text: "\n"})
 		return
 
 	case "img", "image":
@@ -136,7 +137,7 @@ func (w *walker) inline(node *html.Node, ctx walkContext, sup, sub bool, runs *[
 			return
 		}
 		if outName := w.unpacker.registerImage(src); outName != "" {
-			*runs = append(*runs, Run{Img: outName})
+			*runs = append(*runs, markdown.Run{Img: outName})
 		}
 		return
 
@@ -190,8 +191,8 @@ func (w *walker) computeStyle(node *html.Node, ctx walkContext) (computed Style,
 	return computed, action, visible
 }
 
-// block recursively converts a block-level HTML subtree into Blocks.
-func (w *walker) block(node *html.Node, ctx walkContext) {
+// Block recursively converts a block-level HTML subtree into Blocks.
+func (w *walker) Block(node *html.Node, ctx walkContext) {
 	if w.unpacker.noteBodies[node] {
 		return
 	}
@@ -222,7 +223,7 @@ func (w *walker) block(node *html.Node, ctx walkContext) {
 	// Apply explicit -map class actions
 	switch action {
 	case "break":
-		w.blocks = append(w.blocks, Block{Kind: "break"})
+		w.blocks = append(w.blocks, markdown.Block{Kind: "break"})
 	case "quote", "epigraph", "center", "right":
 		ctx.wrap = action
 	case "plain":
@@ -235,7 +236,7 @@ func (w *walker) block(node *html.Node, ctx walkContext) {
 
 	switch {
 	case node.Data == "hr":
-		w.blocks = append(w.blocks, Block{Kind: "break"})
+		w.blocks = append(w.blocks, markdown.Block{Kind: "break"})
 		return
 
 	case headingLevel > 0:
@@ -253,7 +254,7 @@ func (w *walker) block(node *html.Node, ctx walkContext) {
 	}
 
 	blocksBefore := len(w.blocks)
-	var runs []Run
+	var runs []markdown.Run
 	sawChildBlock := false
 	sawLineBreak := false
 
@@ -262,7 +263,7 @@ func (w *walker) block(node *html.Node, ctx walkContext) {
 			w.paragraph(runs, ctx, kind)
 			runs = nil
 			sawChildBlock = true
-			w.block(child, ctx)
+			w.Block(child, ctx)
 			continue
 		}
 		if child.Data == "br" {
@@ -275,27 +276,27 @@ func (w *walker) block(node *html.Node, ctx walkContext) {
 
 	// An empty <p> or <br>-only element acts as a candidate scene break (trimmed at edges later)
 	if len(w.blocks) == blocksBefore && !sawChildBlock && (node.Data == "p" || sawLineBreak) {
-		w.blocks = append(w.blocks, Block{Kind: "break"})
+		w.blocks = append(w.blocks, markdown.Block{Kind: "break"})
 	}
 }
 
 func (w *walker) walkHeading(node *html.Node, ctx walkContext, level int, classInfo, action string) {
-	var runs []Run
+	var runs []markdown.Run
 	for child := node.FirstChild; child != nil; child = child.NextSibling {
 		w.inline(child, ctx, false, false, &runs)
 	}
 
-	var imageBlocks []Block
+	var imageBlocks []markdown.Block
 	textRuns := runs[:0]
 	for _, run := range runs {
 		if run.Img != "" {
-			imageBlocks = append(imageBlocks, Block{Kind: "img", Src: run.Img})
+			imageBlocks = append(imageBlocks, markdown.Block{Kind: "img", Src: run.Img})
 		} else {
 			textRuns = append(textRuns, run)
 		}
 	}
 
-	if title := plainText(textRuns); title != "" {
+	if title := markdown.PlainText(textRuns); title != "" {
 		// Store provisional HTML heading level; sectionHeading() finalizes hierarchy later
 		if strings.Contains(classInfo, "part") || strings.Contains(classInfo, "kisim") {
 			level = -1
@@ -303,7 +304,7 @@ func (w *walker) walkHeading(node *html.Node, ctx walkContext, level int, classI
 			level = max(level, 2)
 		}
 
-		heading := Block{Kind: "h", Level: level, Runs: textRuns}
+		heading := markdown.Block{Kind: "h", Level: level, Runs: textRuns}
 		retitle(&heading, title)
 		w.blocks = append(w.blocks, heading)
 	}
@@ -321,9 +322,9 @@ func (w *walker) walkTable(tableNode *html.Node, ctx walkContext) {
 		var cells []string
 		for cellNode := rowNode.FirstChild; cellNode != nil; cellNode = cellNode.NextSibling {
 			if cellNode.Data == "td" || cellNode.Data == "th" {
-				var runs []Run
+				var runs []markdown.Run
 				w.inline(cellNode, ctx, false, false, &runs)
-				cellMD := inlineMD(normalize(runs))
+				cellMD := markdown.InlineMD(markdown.Normalize(runs))
 				cellText := strings.NewReplacer("\\\n", " ", "|", "/").Replace(cellMD)
 				cells = append(cells, cellText)
 			}
@@ -332,6 +333,6 @@ func (w *walker) walkTable(tableNode *html.Node, ctx walkContext) {
 	})
 
 	if len(rows) > 0 {
-		w.blocks = append(w.blocks, Block{Kind: "table", Rows: rows})
+		w.blocks = append(w.blocks, markdown.Block{Kind: "table", Rows: rows})
 	}
 }

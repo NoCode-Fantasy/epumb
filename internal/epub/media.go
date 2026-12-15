@@ -1,5 +1,5 @@
-// images.go: JPEG recompression and zip compression method selection.
-package main
+// media.go: JPEG recompression, zip compression method selection, and EPUB media helpers.
+package epub
 
 import (
 	"archive/zip"
@@ -9,13 +9,38 @@ import (
 	"image/color"
 	"image/jpeg"
 	"slices"
+	"strings"
+	"unicode"
 )
 
 const maxImagePixels = 50_000_000
 
-// bestMethod selects zip.Deflate if it saves at least 2% over raw size, otherwise zip.Store.
+// FontTypes maps supported EPUB font extensions to their MIME types.
+var FontTypes = map[string]string{
+	".otf":   "font/otf",
+	".ttf":   "font/ttf",
+	".woff":  "font/woff",
+	".woff2": "font/woff2",
+}
+
+// SafeName restricts a filename stem to letters, digits, '-' and '_'.
+func SafeName(s string) string {
+	cleaned := strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_' {
+			return r
+		}
+		return '_'
+	}, s)
+
+	if cleaned == "" {
+		return "file"
+	}
+	return cleaned
+}
+
+// BestMethod selects zip.Deflate if it saves at least 2% over raw size, otherwise zip.Store.
 // EPUB only allows Store and Deflate compression methods.
-func bestMethod(data []byte) uint16 {
+func BestMethod(data []byte) uint16 {
 	var buf bytes.Buffer
 	writer, err := flate.NewWriter(&buf, flate.BestCompression)
 	if err != nil {
@@ -30,11 +55,11 @@ func bestMethod(data []byte) uint16 {
 	return zip.Store
 }
 
-// recompressJPEG performs lossy JPEG recompression at the given quality.
+// RecompressJPEG performs lossy JPEG recompression at the given quality.
 // It keeps the original file if savings are under 10%, or if the image is CMYK,
 // exceeds maxImagePixels, or has EXIF orientation metadata (to avoid rotated output).
 // Any embedded ICC color profile segments are preserved in the recompressed output.
-func recompressJPEG(data []byte, quality int) ([]byte, bool) {
+func RecompressJPEG(data []byte, quality int) ([]byte, bool) {
 	cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
 	if err != nil || cfg.ColorModel == color.CMYKModel || cfg.Width*cfg.Height > maxImagePixels {
 		return nil, false
