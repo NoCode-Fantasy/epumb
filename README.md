@@ -1,92 +1,128 @@
-# epubmd
+# epumb (epubmd)
 
-EPUB -> sade Markdown arşivi -> temiz EPUB.
+**EPUB $\rightarrow$ clean Markdown archive $\rightarrow$ clean EPUB 3.**
 
-## Kurulum
+`epumb` strips messy publisher HTML/CSS from an EPUB into a human-editable Markdown archive (`book.md` + `images/`), then compiles it back into a clean, standards-compliant EPUB 3 file.
 
-Go 1.24+ gerekir.
+---
 
-    go mod tidy      # ilk seferde: bağımlılığı indirir, go.sum üretir
-    make test
-    make build
+## Installation
 
-`go mod tidy` sonrasında `go.mod` ve `go.sum` dosyalarını depoya ekle.
-Tek dış bağımlılık `golang.org/x/net/html`.
+Requires **Go 1.24+**. The only external dependency is `golang.org/x/net/html`.
 
-## Akış
+```sh
+go mod tidy         # download dependencies and generate go.sum
+go test ./...       # run unit and round-trip tests
+go build -ldflags="-s -w" .
+```
 
-    ./epubmd unpack kitap.epub klasor     # klasor/book.md, images/, removed.md
-    # book.md'yi gözden geçir, düzelt
-    ./epubmd pack klasor kitap.temiz.epub
-    cd klasor && zip -r ../kitap.zip book.md images    # arşiv; pack bunu da okur
+---
 
-### unpack seçenekleri
+## Workflow
 
-| Seçenek | İşlev |
+```sh
+# 1. Unpack an EPUB into a working folder (book.md, images/, removed.md)
+./epubmd unpack book.epub workdir
+
+# 2. Review and edit workdir/book.md (and inspect removed.md if needed)
+
+# 3. Pack the folder back into a clean EPUB 3
+./epubmd pack workdir book.clean.epub
+
+# Alternatively, pack directly from a .zip archive containing book.md and images/
+cd workdir && zip -r ../book.zip book.md images
+./epubmd pack book.zip book.clean.epub
+```
+
+### `unpack` options
+
+| Option | Description |
 |---|---|
-| `-map sınıf=eylem,...` | Kitaba özel CSS sınıfını anlamlandırır: break, quote, epigraph, center, right, plain, h1, h2, h3, drop |
-| `-keep-all` | Kitap dışı sayılan sayfaları da `book.md`'de tutar |
-| `-no-small-images` | 80 px ve daha alçak süs resimlerini atlar |
-| `-fonts` | Gömülü fontları `fonts/` klasörüne çıkarır |
+| `-map class=action,...` | Assign meaning to custom CSS classes: `break`, `quote`, `epigraph`, `center`, `right`, `plain`, `h1`, `h2`, `h3`, `drop` |
+| `-keep-all` | Keep pages normally filtered out as boilerplate (TOC, copyright, title pages, author bios) in `book.md` |
+| `-no-small-images` | Skip small decorative images (height $\le$ 80 px) |
+| `-fonts` | Extract un-obfuscated embedded fonts into `fonts/` |
 
-`unpack`, CSS'te tanımsız sınıfları örnek cümleyle listeler; `-map` kararını
-buna bakarak ver. Var olan bir `book.md`'nin üstüne yazmaz.
+- `unpack` prints any CSS classes without stylesheet rules alongside a short text sample to help you decide `-map` overrides.
+- It refuses to overwrite an existing `book.md` so manual edits are never lost.
+- Filtered boilerplate pages are saved to `removed.md` for review.
 
-### pack seçenekleri
+### `pack` options
 
-| Seçenek | İşlev |
+| Option | Description |
 |---|---|
-| `-jpeg-quality N` | JPEG'leri N (1-95) kalitesiyle yeniden kodlar. **Kayıplıdır**; 75-85 makul |
+| `-jpeg-quality N` | Recompress JPEG images at quality `N` (`1`–`95`, **lossy**; `75`–`85` is a reasonable range). Default: untouched |
 
-`SOURCE_DATE_EPOCH` verilirse aynı girdi bayt bayt aynı EPUB'u üretir.
+- **Reproducible builds:** Set `SOURCE_DATE_EPOCH` to produce byte-for-byte identical EPUB output for identical input.
+- **Safe JPEG optimization:** `-jpeg-quality` preserves embedded ICC color profiles, skips CMYK, EXIF-rotated, and >50 MP images, and keeps the original file unless recompression saves at least 10%.
 
-## Üretilen EPUB
+---
 
-    mimetype
-    META-INF/container.xml
-    OEBPS/content.opf
-    OEBPS/toc.ncx
-    OEBPS/text/      cover.xhtml, toc.xhtml, ch001.xhtml ...
-    OEBPS/styles/    style.css
-    OEBPS/images/
-    OEBPS/fonts/     yalnız klasörde font varsa
+## Generated EPUB Layout
 
-İçindekilerin ilk girdisi kitabın adıdır ve kapağa döner.
+```text
+mimetype                  # stored uncompressed as the first zip entry
+META-INF/container.xml
+OEBPS/content.opf
+OEBPS/toc.ncx
+OEBPS/text/               # cover.xhtml (if set), toc.xhtml, ch001.xhtml, ...
+OEBPS/styles/style.css
+OEBPS/images/
+OEBPS/fonts/              # included only if fonts exist in fonts/
+```
 
-`fonts/` içine tek bir font ailesi koyarsan tüm kitap onu kullanır. Kalınlık ve
-italik dosya adından anlaşılır (`Ad-Regular`, `-Bold`, `-Italic`, `-BoldItalic`).
+- The first table of contents entry is always the book title, linking back to the cover (or first chapter).
+- Placing a single font family inside `fonts/` applies it to the whole book. Font weight and style are inferred from filenames (e.g., `Book-Regular`, `Book-Bold`, `Book-Italic`, `Book-BoldItalic`).
 
-## Boyut
+---
 
-EPUB yalnız "stored" ve "deflate" yöntemlerine izin verir. Deflate en yüksek
-düzeyde kullanılır, ama metinde kazancı küçüktür. Asıl yeri resimler kaplar;
-onları küçültmenin yolu `-jpeg-quality`.
+## File Size & Compression
 
-## Biçim
+EPUB only permits `Store` (uncompressed) and `Deflate` compression methods. `epumb` uses maximum Deflate compression whenever it saves at least 2% (including text files), while leaving already-compressed assets stored cleanly. Since images dominate EPUB file size, use `-jpeg-quality` when you need smaller archives.
 
-| Yazım | Anlamı |
+---
+
+## Markdown Format
+
+| Syntax | Meaning |
 |---|---|
-| `---` (dosya başında) | title, author, language, series, series_index, publisher, identifier, cover |
-| `# Başlık` | kısım (ve sondaki ekler) |
-| `## Başlık` | bölüm |
-| `### Başlık` | alt başlık |
-| boş satır | paragraf sonu |
-| satır sonunda `\` | paragraf içinde satır kırma |
-| `_italik_`, `**kalın**` | |
-| `<u>`, `<sup>`, `<sub>` | altı çizili, üst ve alt simge |
-| `* * *` | sahne geçişi |
-| `---` (metin içinde) | sayfa sonu |
-| `::: epigraph` ... `:::` | ayrıca `quote`, `center`, `right` |
-| `![](images/x.jpg)` | resim |
-| `metin[^1]` ve `[^1]: not` | dipnot |
-| `- madde` | liste |
-| `\| a \| b \|` | tablo satırı |
+| `---` (top of file) | Frontmatter: `title`, `author`, `language`, `series`, `series_index`, `publisher`, `identifier`, `cover` |
+| `# Heading` | Part heading (and promoted back matter such as Epilogue / Appendix) |
+| `## Heading` | Chapter heading (starts a new XHTML file) |
+| `### Heading` | Subheading |
+| Blank line | Paragraph break |
+| Trailing `\` | Hard line break inside a paragraph (`<br/>`) |
+| `_italic_`, `**bold**` | Italic and bold inline formatting |
+| `<u>`, `<sup>`, `<sub>` | Underline, superscript, and subscript |
+| `* * *` | Scene break |
+| `---` (in body) | Explicit page / chapter file split |
+| `::: epigraph` ... `:::` | Fenced block container (also supports `quote`, `center`, `right`) |
+| `![](images/x.jpg)` | Image (standalone or inline) |
+| `text[^1]` and `[^1]: note` | Footnote reference and definition |
+| `- item` | Unordered list item |
+| `\| a \| b \|` | Table row |
 
-Düz metindeki `*`, `_` ve `\` karakterleri `\` ile kaçırılır.
+Literal `*`, `_`, `\`, `<tag`-like sequences, and `[^` / `![` markers in plain text are automatically escaped with `\`.
 
-## Sınırlar
+---
 
-- Bilerek atılanlar: kitabın CSS'i, sayfa numarası çapaları, dipnot dışındaki
-  bağlantılar, drop cap, eski içindekiler sayfası.
-- DRM'li EPUB desteklenmez. Karıştırılmış (obfuscated) fontlar çıkarılmaz.
-- Sezgiler yayıneviden yayınevine yanılabilir; `removed.md` ve `book.md`'ye bak.
+## Project Structure
+
+```text
+.
+├── main.go                 # CLI entrypoint and flag parsing
+├── epubmd_test.go          # Integration, round-trip, and fuzz tests
+└── internal/
+    ├── epub/               # EPUB container reader, DRM check, and media/JPEG helpers
+    ├── markdown/           # Intermediate Doc/Block/Run model, parser, and serializer
+    ├── unpack/             # EPUB -> Markdown pipeline (CSS, DOM walker, notes, structure)
+    └── pack/               # Markdown -> EPUB 3 compiler
+```
+
+---
+
+## Limitations
+
+- **Intentionally omitted:** original publisher stylesheets, page-number anchors, non-footnote hyperlinks, drop-cap styling, and legacy inline TOC pages.
+- **DRM & obfuscated fonts:** DRM-encrypted EPUBs are rejected. Obfuscated fonts (IDPF / Adobe) cannot be cleanly reused and are skipped during extraction.
+- **Publisher quirks:** Boilerplate and heading heuristics may occasionally misclassify unusual layouts—always inspect `book.md` and `removed.md` after unpacking.
