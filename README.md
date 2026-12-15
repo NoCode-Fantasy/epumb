@@ -4,7 +4,6 @@
 
 `epumb` strips messy publisher HTML/CSS from an EPUB into a human-editable Markdown archive (`book.md` + `images/`), then compiles it back into a clean, standards-compliant EPUB 3 file.
 
----
 
 ## Installation
 
@@ -16,7 +15,6 @@ go test ./...       # run unit and round-trip tests
 go build -ldflags="-s -w" .
 ```
 
----
 
 ## Workflow
 
@@ -56,7 +54,6 @@ cd workdir && zip -r ../book.zip book.md images
 - **Reproducible builds:** Set `SOURCE_DATE_EPOCH` to produce byte-for-byte identical EPUB output for identical input.
 - **Safe JPEG optimization:** `-jpeg-quality` preserves embedded ICC color profiles, skips CMYK, EXIF-rotated, and >50 MP images, and keeps the original file unless recompression saves at least 10%.
 
----
 
 ## Generated EPUB Layout
 
@@ -74,13 +71,11 @@ OEBPS/fonts/              # included only if fonts exist in fonts/
 - The first table of contents entry is always the book title, linking back to the cover (or first chapter).
 - Placing a single font family inside `fonts/` applies it to the whole book. Font weight and style are inferred from filenames (e.g., `Book-Regular`, `Book-Bold`, `Book-Italic`, `Book-BoldItalic`).
 
----
 
 ## File Size & Compression
 
 EPUB only permits `Store` (uncompressed) and `Deflate` compression methods. `epumb` uses maximum Deflate compression whenever it saves at least 2% (including text files), while leaving already-compressed assets stored cleanly. Since images dominate EPUB file size, use `-jpeg-quality` when you need smaller archives.
 
----
 
 ## Markdown Format
 
@@ -104,7 +99,6 @@ EPUB only permits `Store` (uncompressed) and `Deflate` compression methods. `epu
 
 Literal `*`, `_`, `\`, `<tag`-like sequences, and `[^` / `![` markers in plain text are automatically escaped with `\`.
 
----
 
 ## Project Structure
 
@@ -119,7 +113,6 @@ Literal `*`, `_`, `\`, `<tag`-like sequences, and `[^` / `![` markers in plain t
     └── pack/               # Markdown -> EPUB 3 compiler
 ```
 
----
 
 ## Limitations
 
