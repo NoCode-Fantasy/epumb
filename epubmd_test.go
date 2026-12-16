@@ -11,6 +11,7 @@ import (
 	"image"
 	"image/jpeg"
 	"io"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -297,4 +298,138 @@ func FuzzParseMD(f *testing.F) {
 		var builder strings.Builder
 		markdown.WriteBlocks(&builder, doc.Blocks)
 	})
+}
+
+// unpackBody unpacks a one-file EPUB whose <body> is the given markup and returns
+// book.md plus the (lower-cased) names found in images/.
+func unpackBody(t *testing.T, body string, extraFiles map[string]string) (bookMD string, images []string) {
+	t.Helper()
+	dir := t.TempDir()
+	inPath := filepath.Join(dir, "b.epub")
+	outDir := filepath.Join(dir, "out")
+
+	files := map[string]string{
+		"META-INF/container.xml": `<container><rootfiles><rootfile full-path="O/b.opf"/></rootfiles></container>`,
+		"O/b.opf": `<package><metadata><title>T</title><language>tr</language></metadata><manifest>
+<item id="a" href="a.html" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="a"/></spine></package>`,
+		"O/a.html": `<html><body>` + body + `</body></html>`,
+	}
+	maps.Copy(files, extraFiles)
+	writeTestZip(t, inPath, files)
+
+	if err := unpack.Unpack(inPath, outDir, unpack.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := os.ReadDir(filepath.Join(outDir, "images")); err == nil {
+		for _, e := range entries {
+			images = append(images, strings.ToLower(e.Name()))
+		}
+	}
+	return readTestFile(t, filepath.Join(outDir, "book.md")), images
+}
+
+func TestUnpackNoteMarkers(t *testing.T) {
+	got, _ := unpackBody(t, `<h2>Bir</h2>
+<p>A<a href="#n1">1</a> B<a href="#n2">2</a> C<a href="#n3">3</a>.</p>
+<aside id="n1"><p>1914 yılında olmuştu.</p></aside>
+<aside id="n2"><p><sup><a href="#r2">2</a></sup> Sup backlink.</p></aside>
+<aside id="n3"><p><a href="#r3">3</a> Plain backlink.</p></aside>`, nil)
+
+	for _, want := range []string{
+		"[^1]: 1914 yılında olmuştu.", // a number that is real content must survive
+		"[^2]: Sup backlink.",
+		"[^3]: Plain backlink.",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+}
+
+func TestUnpackImageNamesAreCaseInsensitiveUnique(t *testing.T) {
+	_, images := unpackBody(t,
+		`<h2>Bir</h2><p><img src="A/x.jpg"/></p><p>t</p><p><img src="B/X.jpg"/></p>`,
+		map[string]string{"O/A/x.jpg": "a", "O/B/X.jpg": "b"})
+
+	if len(images) != 2 || images[0] == images[1] {
+		t.Errorf("x.jpg and X.jpg would collide on Windows/macOS, got %v", images)
+	}
+}
+
+func TestUnpackTableTextNodesAreNotRows(t *testing.T) {
+	got, _ := unpackBody(t, `<h2>Bir</h2><table><tr><td>tr</td><td>td</td></tr></table>`, nil)
+	if !strings.Contains(got, "| tr | td |\n\n") {
+		t.Errorf("a cell whose text is \"tr\" must not create an extra empty row:\n%s", got)
+	}
+}
+
+func TestPackFontSelection(t *testing.T) {
+	dir := t.TempDir()
+	srcDir := filepath.Join(dir, "book")
+	os.MkdirAll(filepath.Join(srcDir, "fonts"), 0o755)
+	for _, name := range []string{"Book-Light.ttf", "Book-Medium.ttf", "Book-Regular.ttf", "Book-Bold.ttf"} {
+		os.WriteFile(filepath.Join(srcDir, "fonts", name), []byte("font"), 0o644)
+	}
+	os.WriteFile(filepath.Join(srcDir, "book.md"), []byte("---\ntitle: T\n---\n\n## One\n\nText.\n"), 0o644)
+
+	outPath := filepath.Join(dir, "o.epub")
+	if err := pack.Pack(srcDir, outPath, pack.PackOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	zr, err := zip.OpenReader(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zr.Close()
+
+	var archived []string
+	css := ""
+	for _, f := range zr.File {
+		if strings.HasPrefix(f.Name, "OEBPS/fonts/") {
+			archived = append(archived, filepath.Base(f.Name))
+		}
+		if f.Name == "OEBPS/styles/style.css" {
+			r, _ := f.Open()
+			data, _ := io.ReadAll(r)
+			r.Close()
+			css = string(data)
+		}
+	}
+
+	slices.Sort(archived)
+	if want := []string{"Book-Bold.ttf", "Book-Regular.ttf"}; !slices.Equal(archived, want) {
+		t.Errorf("packaged fonts %v, want %v (Regular must beat Light/Medium; unused fonts are not packaged)", archived, want)
+	}
+	if !strings.Contains(css, "Book-Regular.ttf") || strings.Contains(css, "Book-Medium.ttf") {
+		t.Errorf("unexpected @font-face rules:\n%s", css)
+	}
+}
+
+func TestPackZipEntriesAreWellFormed(t *testing.T) {
+	dir := t.TempDir()
+	srcDir := filepath.Join(dir, "book")
+	os.MkdirAll(srcDir, 0o755)
+	os.WriteFile(filepath.Join(srcDir, "book.md"), []byte("---\ntitle: T\n---\n\n## One\n\nText.\n"), 0o644)
+
+	outPath := filepath.Join(dir, "o.epub")
+	if err := pack.Pack(srcDir, outPath, pack.PackOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	zr, err := zip.OpenReader(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zr.Close()
+
+	for _, f := range zr.File {
+		// A zero DOS date means "1980-00-00", which is not a real date.
+		if y, m, d := f.Modified.Date(); y != 1980 || m != 1 || d != 1 {
+			t.Errorf("%s: modified %v, want 1980-01-01", f.Name, f.Modified)
+		}
+	}
+	if first := zr.File[0]; len(first.Extra) != 0 {
+		t.Errorf("mimetype entry must not carry extra fields, got %d bytes", len(first.Extra))
+	}
 }

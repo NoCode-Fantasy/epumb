@@ -7,7 +7,7 @@
 
 ## Installation
 
-Requires **Go 1.24+**. The only external dependency is `golang.org/x/net/html`.
+Requires **Go 1.26+** (the `go` directive in `go.mod`). The only external dependency is `golang.org/x/net/html`.
 
 ```sh
 go mod tidy         # download dependencies and generate go.sum

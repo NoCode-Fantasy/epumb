@@ -1,9 +1,9 @@
 package main
 
 import (
-	"errors"
 	"epubmd/internal/pack"
 	"epubmd/internal/unpack"
+	"errors"
 	"flag"
 	"fmt"
 	"io"

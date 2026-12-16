@@ -41,12 +41,13 @@ func (u *unpacker) registerImage(src string) string {
 
 	// Ensure unique filename in images/ if different source folders share a filename
 	outName := "images/" + base + ext
-	for suffix := 2; u.usedNames[outName]; suffix++ {
+	//? Compare case-insensitively: "x.jpg" and "X.jpg" would overwrite each other on Windows/macOS
+	for suffix := 2; u.usedNames[strings.ToLower(outName)]; suffix++ {
 		outName = fmt.Sprintf("images/%s-%d%s", base, suffix, ext)
 	}
 
 	u.images[archivePath] = outName
-	u.usedNames[outName] = true
+	u.usedNames[strings.ToLower(outName)] = true
 	return outName
 }
 

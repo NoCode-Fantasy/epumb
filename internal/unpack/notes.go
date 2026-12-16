@@ -5,6 +5,7 @@ import (
 	"epubmd/internal/epub"
 	"epubmd/internal/markdown"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -53,7 +54,7 @@ func (u *unpacker) findNotes(docs map[string]*html.Node) {
 				return
 			}
 
-			isExplicitNoteRef := attr(anchor, "epub:type") == "noteref"
+			isExplicitNoteRef := slices.Contains(strings.Fields(attr(anchor, "epub:type")), "noteref")
 			if !isExplicitNoteRef && !noteLinkTextRe.MatchString(textOf(anchor)) {
 				return
 			}
@@ -103,7 +104,41 @@ func (u *unpacker) findNotes(docs map[string]*html.Node) {
 	}
 }
 
-var leadingNoteMarkRe = regexp.MustCompile(`^(<sup>)?(\[\^\d+\]|\\?\[?(\d{1,4}|(\\\*){1,3}|†|‡)[\]).]?)(</sup>)?\s*`)
+// leadingNoteMarkRe strips a back-link marker that survived as plain text ("1. ", "[1] ", "(2) ", "* ").
+// A bare number without a delimiter is deliberately NOT matched: a note such as
+// "1914 yılında ..." starts with real content. Markers wrapped in an element
+// (<a>1</a>, <sup>1</sup>) are removed from the DOM by stripLeadingBacklink instead.
+var leadingNoteMarkRe = regexp.MustCompile(
+	`^(?:<sup>\\?\[?(?:\d{1,4}|(?:\\\*){1,3}|†|‡)[\]).]?</sup>` +
+		`|\\?\[?(?:(?:\\\*){1,3}|†|‡)[\]).]?` +
+		`|\\?\[?\d{1,4}[\]).])\s*`)
+
+// stripLeadingBacklink removes the leading marker element (<a href="#ref">1</a>, <sup>1</sup>, ...)
+// that most EPUB endnotes start with, so the number is not rendered into the note text.
+func stripLeadingBacklink(note *html.Node) {
+	var first *html.Node
+	each(note, func(n *html.Node) {
+		if first == nil && n.Type == html.TextNode && strings.TrimSpace(n.Data) != "" {
+			first = n
+		}
+	})
+	if first == nil {
+		return
+	}
+
+	// Outermost wrapper (below the note itself) whose entire text is just the marker.
+	var marker *html.Node
+	for n := first.Parent; n != nil && n != note; n = n.Parent {
+		isLink := n.Data == "a" && strings.Contains(attr(n, "href"), "#")
+		isWrapper := n.Data == "sup" || n.Data == "span" || n.Data == "strong" || n.Data == "b"
+		if (isLink || isWrapper) && noteLinkTextRe.MatchString(textOf(n)) {
+			marker = n
+		}
+	}
+	if marker != nil && marker.Parent != nil {
+		marker.Parent.RemoveChild(marker)
+	}
+}
 
 // noteText converts a footnote's HTML node into a single-line Markdown string.
 func (u *unpacker) noteText(filePath string, noteNode *html.Node) string {
@@ -112,6 +147,8 @@ func (u *unpacker) noteText(filePath string, noteNode *html.Node) string {
 	// Temporarily unmark this node so the walker processes it instead of skipping it
 	delete(u.noteBodies, noteNode)
 	defer func() { u.noteBodies[noteNode] = true }()
+
+	stripLeadingBacklink(noteNode)
 
 	walker := &walker{unpacker: u}
 	walker.Block(noteNode, walkContext{})
@@ -129,6 +166,6 @@ func (u *unpacker) noteText(filePath string, noteNode *html.Node) string {
 		text = markdown.EscapeText(textOf(noteNode))
 	}
 
-	// Strip any leading back-link number/symbol (e.g., "1. ", "[1] ")
+	// Strip a leftover plain-text marker (e.g., "1. ", "[1] ")
 	return leadingNoteMarkRe.ReplaceAllString(text, "")
 }

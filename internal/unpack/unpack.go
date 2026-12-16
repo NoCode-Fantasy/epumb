@@ -217,7 +217,7 @@ func Unpack(inputPath, outputDir string, opt Options) error {
 		u.currentFile = filePath
 		var bodyNode *html.Node
 		each(doc, func(node *html.Node) {
-			if node.Data == "body" && bodyNode == nil {
+			if node.Type == html.ElementNode && node.Data == "body" && bodyNode == nil {
 				bodyNode = node
 			}
 		})

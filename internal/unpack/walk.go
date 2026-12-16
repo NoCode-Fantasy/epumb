@@ -2,9 +2,9 @@
 package unpack
 
 import (
+	"epubmd/internal/markdown"
 	"regexp"
 	"strings"
-	"epubmd/internal/markdown"
 
 	"golang.org/x/net/html"
 )
@@ -88,9 +88,9 @@ func (w *walker) paragraph(runs []markdown.Run, ctx walkContext, kind string) {
 }
 
 var invisibleCharsReplacer = strings.NewReplacer(
-	"\u00ad", "",  // soft hyphen
+	"\u00ad", "", // soft hyphen
 	"\u00a0", " ", // non-breaking space
-	"\u200b", "",  // zero-width space
+	"\u200b", "", // zero-width space
 )
 
 // inline collects styled Runs from an inline HTML subtree.
@@ -266,7 +266,7 @@ func (w *walker) Block(node *html.Node, ctx walkContext) {
 			w.Block(child, ctx)
 			continue
 		}
-		if child.Data == "br" {
+		if child.Type == html.ElementNode && child.Data == "br" {
 			sawLineBreak = true
 		}
 		w.inline(child, ctx, false, false, &runs)
@@ -316,12 +316,12 @@ func (w *walker) walkTable(tableNode *html.Node, ctx walkContext) {
 	var rows [][]string
 
 	each(tableNode, func(rowNode *html.Node) {
-		if rowNode.Data != "tr" {
+		if rowNode.Type != html.ElementNode || rowNode.Data != "tr" {
 			return
 		}
 		var cells []string
 		for cellNode := rowNode.FirstChild; cellNode != nil; cellNode = cellNode.NextSibling {
-			if cellNode.Data == "td" || cellNode.Data == "th" {
+			if cellNode.Type == html.ElementNode && (cellNode.Data == "td" || cellNode.Data == "th") {
 				var runs []markdown.Run
 				w.inline(cellNode, ctx, false, false, &runs)
 				cellMD := markdown.InlineMD(markdown.Normalize(runs))

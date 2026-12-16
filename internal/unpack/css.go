@@ -90,8 +90,10 @@ func parseLength(val string) float64 {
 		switch unit {
 		case "%":
 			return num / 100
-		case "px", "pt":
+		case "px":
 			return num / 16
+		case "pt":
+			return num / 12 // 12pt == 16px == 1em
 		default:
 			return num
 		}
@@ -158,17 +160,18 @@ func (s *Sheet) Compute(parent Style, tag string, classes []string, inlineCSS st
 	// Detect indented block containers (both left and right margins >= 0.9em)
 	leftMargin := merged["margin-left"]
 	rightMargin := merged["margin-right"]
-	if fields := strings.Fields(merged["margin"]); len(fields) >= 2 {
+	if fields := strings.Fields(merged["margin"]); len(fields) > 0 {
+		// CSS shorthand: 1 value = all sides; 2-3 values = vertical, horizontal[, bottom];
+		// 4 values = top, right, bottom, left
+		horizontal := fields[min(1, len(fields)-1)]
 		if leftMargin == "" {
-			// In CSS shorthand: 2 or 3 values put left at index 1; 4 values put left at index 3
-			if len(fields) < 4 {
-				leftMargin = fields[1]
-			} else {
-				leftMargin = fields[len(fields)-1]
+			leftMargin = horizontal
+			if len(fields) == 4 {
+				leftMargin = fields[3]
 			}
 		}
 		if rightMargin == "" {
-			rightMargin = fields[1]
+			rightMargin = horizontal
 		}
 	}
 	style.Inset = tag != "body" && parseLength(leftMargin) >= 0.9 && parseLength(rightMargin) >= 0.9

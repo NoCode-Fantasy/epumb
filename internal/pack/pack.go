@@ -369,39 +369,70 @@ func buildTOCTree(entries []tocEntry, renderItem func(tocEntry) (open, close str
 	return builder.String()
 }
 
-// fontCSS generates @font-face rules from font filenames (inferring bold/italic from the name).
-func (p *Packer) fontCSS(fontFiles []string) string {
+// lighterWeights are name fragments of weights other than Regular/Bold. They are still mapped
+// onto the "normal"/"bold" slots (the book uses a single family), but lose against a plain
+// Regular/Bold file competing for the same slot.
+var lighterWeights = []string{
+	"thin", "hairline", "extralight", "ultralight", "light", "medium",
+	"semibold", "demibold", "extrabold", "ultrabold", "black", "heavy",
+}
+
+// fontVariant infers the CSS weight and style of a font from its filename. rank orders files that
+// compete for the same weight/style slot (lower wins): "Regular" beats "Light"/"Medium".
+func fontVariant(filename string) (weight, style string, rank int) {
+	stem := strings.ToLower(strings.TrimSuffix(filename, path.Ext(filename)))
+	weight, style = "normal", "normal"
+
+	if strings.Contains(stem, "bold") {
+		weight = "bold"
+	}
+	if strings.Contains(stem, "italic") || strings.Contains(stem, "oblique") || strings.HasSuffix(stem, "it") {
+		style = "italic"
+	}
+	for _, name := range lighterWeights {
+		if strings.Contains(stem, name) {
+			rank = 1
+			break
+		}
+	}
+	return weight, style, rank
+}
+
+// fontCSS picks one font file per weight/style slot and generates @font-face rules for them.
+// It returns the CSS and the files that are actually used; unused files must not be packaged.
+func (p *Packer) fontCSS(fontFiles []string) (css string, used []string) {
+	type variant struct{ weight, style string }
+
+	variants := make([]variant, len(fontFiles))
+	best := map[variant]int{} // slot -> index into fontFiles of the preferred file
+	bestRank := map[variant]int{}
+
+	for i, filename := range fontFiles {
+		weight, style, rank := fontVariant(filename)
+		v := variant{weight, style}
+		variants[i] = v
+		if _, taken := best[v]; !taken || rank < bestRank[v] {
+			best[v], bestRank[v] = i, rank
+		}
+	}
+
 	var builder strings.Builder
-	seenVariants := map[string]bool{}
-
-	for _, filename := range fontFiles {
-		stem := strings.ToLower(strings.TrimSuffix(filename, path.Ext(filename)))
-		weight := "normal"
-		style := "normal"
-
-		if strings.Contains(stem, "bold") {
-			weight = "bold"
-		}
-		if strings.Contains(stem, "italic") || strings.Contains(stem, "oblique") || strings.HasSuffix(stem, "it") {
-			style = "italic"
-		}
-
-		variantKey := weight + "|" + style
-		if seenVariants[variantKey] {
-			p.warn("fonts/%s skipped: a font with the same weight/style is already registered", filename)
+	for i, filename := range fontFiles {
+		v := variants[i]
+		if best[v] != i {
+			p.warn("fonts/%s skipped: another font with the same weight/style is preferred (fonts/%s)", filename, fontFiles[best[v]])
 			continue
 		}
-		seenVariants[variantKey] = true
-
+		used = append(used, filename)
 		fmt.Fprintf(&builder,
 			"@font-face { font-family: \"book\"; font-weight: %s; font-style: %s; src: url(\"../fonts/%s\"); }\n",
-			weight, style, filename)
+			v.weight, v.style, filename)
 	}
 
 	if builder.Len() > 0 {
 		builder.WriteString("body { font-family: \"book\", serif; }\n")
 	}
-	return builder.String()
+	return builder.String(), used
 }
 
 // modifiedTimestamp returns an ISO-8601 UTC timestamp, honoring SOURCE_DATE_EPOCH for reproducible builds.
@@ -414,6 +445,15 @@ func modifiedTimestamp() string {
 	}
 	return t.UTC().Format("2006-01-02T15:04:05Z")
 }
+
+// ZIP stores local time as a DOS date/time. A zero date means "1980-00-00", which is invalid and
+// shows up as garbage in some tools, so every entry gets a fixed, valid 1980-01-01 00:00 instead.
+// Setting the DOS fields directly (rather than FileHeader.Modified) keeps entries free of
+// extra fields and the archive reproducible.
+const (
+	dosDate1980 = 1<<5 | 1 // year 1980 (0), month 1, day 1
+	dosTimeZero = 0
+)
 
 // epubWriter writes entries to a zip archive and latches the first error encountered.
 type epubWriter struct {
@@ -431,6 +471,8 @@ func newEPUBWriter(out io.Writer) *epubWriter {
 	mimetypeHeader := &zip.FileHeader{
 		Name:               "mimetype",
 		Method:             zip.Store,
+		ModifiedDate:       dosDate1980,
+		ModifiedTime:       dosTimeZero,
 		CRC32:              0x2cab616f,
 		CompressedSize64:   20,
 		UncompressedSize64: 20,
@@ -447,7 +489,12 @@ func (e *epubWriter) writeBytes(name string, data []byte, method uint16) {
 	if e.err != nil {
 		return
 	}
-	entryWriter, err := e.zip.CreateHeader(&zip.FileHeader{Name: name, Method: method})
+	entryWriter, err := e.zip.CreateHeader(&zip.FileHeader{
+		Name:         name,
+		Method:       method,
+		ModifiedDate: dosDate1980,
+		ModifiedTime: dosTimeZero,
+	})
 	if err == nil {
 		_, err = entryWriter.Write(data)
 	}
@@ -532,6 +579,9 @@ func Pack(inputPath, outputPath string, opt PackOptions) error {
 		}
 	}
 
+	// Keep one file per weight/style slot; fonts that lose out are neither referenced nor packaged
+	fontStyleCSS, fontFiles := p.fontCSS(fontFiles)
+
 	// Step 3: Create temporary output file and write EPUB container boilerplate
 	tmpFile, err := os.CreateTemp(filepath.Dir(outputPath), ".epubmd-*")
 	if err != nil {
@@ -543,7 +593,7 @@ func Pack(inputPath, outputPath string, opt PackOptions) error {
 	writer := newEPUBWriter(tmpFile)
 	writer.writeText("META-INF/container.xml", `<?xml version="1.0"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`)
-	writer.writeText("OEBPS/styles/style.css", p.fontCSS(fontFiles)+baseCSS)
+	writer.writeText("OEBPS/styles/style.css", fontStyleCSS+baseCSS)
 
 	var manifestBuf, spineBuf strings.Builder
 	addManifestItem := func(id, href, mediaType, props string) {
