@@ -253,7 +253,7 @@ func dropEdgeBreaks(blocks []markdown.Block) []markdown.Block {
 }
 
 // Matches both English and Turkish back-matter section titles.
-var backMatterRe = regexp.MustCompile(`^(sondeyis|sonsoz|epilog|epilogue|ek|ekler|afterword|appendix.*|glossary|sozluk|arsarcanum|tesekkur|acknowledge?ments?)$`)
+var backMatterRe = regexp.MustCompile(`^(sondeyis|sonsoz|epilog|epilogue|ek|ekler|afterword|appendix.*|glossary|sozluk|tesekkur|acknowledge?ments?)$`)
 
 // PromoteBackMatter elevates back-matter chapters (epilogue, appendix, acknowledgments, etc.)
 // after the final H1 part to top-level H1 so they don't appear nested under the last part in the TOC.
