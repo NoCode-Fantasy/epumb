@@ -59,6 +59,47 @@ const (
 	dosTimeZero = 0
 )
 
+type byteCounter int
+
+func (c *byteCounter) Write(p []byte) (int, error) {
+	*c += byteCounter(len(p))
+	return len(p), nil
+}
+
+// bestCompressMethod selects zip.Deflate if it saves at least 2% over raw size, otherwise zip.Store.
+// EPUB only allows Store and Deflate compression methods.
+func bestCompressMethod(data []byte) uint16 {
+	var compressed byteCounter
+	writer, err := flate.NewWriter(&compressed, flate.BestCompression)
+	if err != nil {
+		return zip.Store
+	}
+	if _, err := writer.Write(data); err != nil || writer.Close() != nil {
+		return zip.Store
+	}
+	if int(compressed) < len(data)*98/100 {
+		return zip.Deflate
+	}
+	return zip.Store
+}
+
+var rtlLangs = map[string]bool{
+	"ar": true, "he": true, "iw": true, "fa": true, "ur": true,
+	"yi": true, "ps": true, "sd": true, "ckb": true, "dv": true,
+}
+
+func detectRTL(meta markdown.Meta) bool {
+	if dir := strings.ToLower(strings.TrimSpace(meta.Get("direction"))); dir != "" {
+		return dir == "rtl"
+	}
+	lang := strings.ToLower(strings.TrimSpace(meta.Get("language")))
+	if strings.HasPrefix(lang, "ku-arab") {
+		return true
+	}
+	primary, _, _ := strings.Cut(lang, "-")
+	return rtlLangs[primary]
+}
+
 // epubWriter writes entries to a zip archive and latches the first error encountered.
 type epubWriter struct {
 	zip *zip.Writer
@@ -137,7 +178,7 @@ func Pack(inputPath, outputPath string, opt Options) (*Report, error) {
 		return nil, fmt.Errorf("book.md not found in %s: %w", inputPath, err)
 	}
 
-	p := NewPacker(markdown.ParseMD(string(mdBytes)))
+	p := newPacker(markdown.ParseMD(string(mdBytes)))
 	meta := p.doc.Meta
 
 	title := meta.Get("title")
@@ -149,6 +190,7 @@ func Pack(inputPath, outputPath string, opt Options) (*Report, error) {
 	if lang == "" {
 		lang = "und"
 	}
+	isRTL := detectRTL(meta)
 
 	bookID := meta.Get("identifier")
 	if bookID == "" {
@@ -161,7 +203,7 @@ func Pack(inputPath, outputPath string, opt Options) (*Report, error) {
 		coverOutName = p.registerImage(coverSrc)
 	}
 
-	chapters := p.Chapters()
+	chapters := p.chapters()
 	if len(chapters) == 0 {
 		return nil, fmt.Errorf("no content found in book.md")
 	}
@@ -185,7 +227,7 @@ func Pack(inputPath, outputPath string, opt Options) (*Report, error) {
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`)
 	writer.writeText("OEBPS/styles/style.css", fontStyleCSS+baseCSS)
 
-	opf := &opfBuilder{writer: writer, lang: lang}
+	opf := &opfBuilder{writer: writer, lang: lang, rtl: isRTL}
 	opf.addManifestItem("css", "styles/style.css", "text/css", "")
 
 	coverImgID, shrunkCount, err := p.packImages(inputFS, opf, opt, coverOutName)
@@ -197,7 +239,8 @@ func Pack(inputPath, outputPath string, opt Options) (*Report, error) {
 	}
 
 	firstPageHref := chapters[0].file
-	if coverOutName != "" {
+	hasCover := coverOutName != ""
+	if hasCover {
 		firstPageHref = "cover.xhtml"
 		coverBody := fmt.Sprintf("<div class=\"cover\"><img src=\"../%s\" alt=\"%s\"/></div>\n",
 			escapeXML(coverOutName), escapeXML(title))
@@ -207,7 +250,7 @@ func Pack(inputPath, outputPath string, opt Options) (*Report, error) {
 	tocEntries := buildTOCEntries(title, firstPageHref, chapters)
 	tocHeading := tocTitleForLang(lang)
 
-	opf.addXHTMLToSpine("nav", "toc.xhtml", renderNavXHTML(tocHeading, tocEntries), tocHeading, "nav")
+	opf.addXHTMLToSpine("nav", "toc.xhtml", renderNavXHTML(tocHeading, tocEntries, hasCover, chapters[0].file), tocHeading, "nav")
 
 	writer.writeText("OEBPS/toc.ncx", renderNCX(bookID, title, tocEntries))
 	opf.addManifestItem("ncx", "toc.ncx", "application/x-dtbncx+xml", "")
@@ -245,11 +288,11 @@ func assetCompressMethod(mediaType string, data []byte) uint16 {
 	case "image/jpeg", "image/png", "image/gif", "image/webp", "font/woff", "font/woff2":
 		return zip.Store
 	default:
-		return epub.BestMethod(data)
+		return bestCompressMethod(data)
 	}
 }
 
-func (p *Packer) packImages(inputFS fs.FS, opf *opfBuilder, opt Options, coverOutName string) (coverImgID string, shrunkCount int, err error) {
+func (p *packer) packImages(inputFS fs.FS, opf *opfBuilder, opt Options, coverOutName string) (coverImgID string, shrunkCount int, err error) {
 	for idx, srcPath := range p.images {
 		outName := p.names[srcPath]
 		mediaType := epub.ImageTypes[path.Ext(outName)]
@@ -257,13 +300,14 @@ func (p *Packer) packImages(inputFS fs.FS, opf *opfBuilder, opt Options, coverOu
 			return "", 0, fmt.Errorf("unsupported image format for EPUB: %s", srcPath)
 		}
 
-		data, err := fs.ReadFile(inputFS, path.Clean(srcPath))
+		cleanSrc := path.Clean(strings.ReplaceAll(srcPath, "\\", "/"))
+		data, err := fs.ReadFile(inputFS, cleanSrc)
 		if err != nil {
 			return "", 0, fmt.Errorf("could not read image: %s: %w", srcPath, err)
 		}
 
 		if opt.JPEGQuality > 0 && mediaType == "image/jpeg" {
-			if recompressed, ok := RecompressJPEG(data, opt.JPEGQuality); ok {
+			if recompressed, ok := recompressJPEG(data, opt.JPEGQuality); ok {
 				data = recompressed
 				shrunkCount++
 			}

@@ -45,7 +45,7 @@ func (m Meta) Clone() Meta {
 
 // MetaKeys defines the canonical order of standard frontmatter metadata fields.
 var MetaKeys = []string{
-	"title", "subtitle", "author", "contributor", "language", "series", "series_index",
+	"title", "subtitle", "author", "contributor", "language", "direction", "series", "series_index",
 	"publisher", "date", "identifier", "identifiers", "rights", "source", "type",
 	"format", "relation", "coverage", "tags", "description", "cover",
 }

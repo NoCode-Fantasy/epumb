@@ -102,7 +102,7 @@ func parseClassMap(raw string) (map[string]string, error) {
 			continue
 		}
 		className, action, found := strings.Cut(pair, "=")
-		if !found || !unpack.ValidActions[action] {
+		if !found || className == "" || !unpack.ValidActions[action] {
 			return nil, fmt.Errorf("%w: invalid -map entry %q", errUsage, pair)
 		}
 		result[className] = action

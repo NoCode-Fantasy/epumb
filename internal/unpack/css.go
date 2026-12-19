@@ -11,10 +11,10 @@ import (
 
 type declarations map[string]string
 
-// Ancestor records an enclosing HTML element's tag and classes for descendant CSS selector matching.
-type Ancestor struct {
-	Tag     string
-	Classes []string
+// ancestor records an enclosing HTML element's tag and classes for descendant CSS selector matching.
+type ancestor struct {
+	tag     string
+	classes []string
 }
 
 type selPart struct {
@@ -28,16 +28,16 @@ type descRule struct {
 	decls declarations
 }
 
-// Sheet stores CSS rules for simple and descendant/child tag/class selectors and tracks all known classes.
-type Sheet struct {
+// sheet stores CSS rules for simple and descendant/child tag/class selectors and tracks all known classes.
+type sheet struct {
 	rules     map[string]declarations // single-element selectors: "p", ".x", "p.x"
 	descRules []descRule              // multi-element selectors: ".epigraph p", "div.quote > p"
 	classes   map[string]bool         // every class name seen anywhere in CSS
 }
 
-// NewSheet creates an empty CSS stylesheet ready to parse rules.
-func NewSheet() *Sheet {
-	return &Sheet{rules: map[string]declarations{}, classes: map[string]bool{}}
+// newSheet creates an empty CSS stylesheet ready to parse rules.
+func newSheet() *sheet {
+	return &sheet{rules: map[string]declarations{}, classes: map[string]bool{}}
 }
 
 var (
@@ -90,8 +90,8 @@ func parseSelectorChain(sel string) ([]selPart, int, bool) {
 	return parts, spec, len(parts) > 0 && !direct
 }
 
-// Add parses raw CSS text and merges simple and descendant/child selectors into the stylesheet.
-func (s *Sheet) Add(css string) {
+// add parses raw CSS text and merges simple and descendant/child selectors into the stylesheet.
+func (s *sheet) add(css string) {
 	cleaned := atRuleRe.ReplaceAllString(commentRe.ReplaceAllString(css, ""), "")
 	for _, match := range ruleRe.FindAllStringSubmatch(cleaned, -1) {
 		decls := parseDeclarations(match[2])
@@ -124,7 +124,7 @@ func matchesPart(p selPart, tag string, classes []string) bool {
 	return (p.tag == "" || p.tag == tag) && (p.class == "" || slices.Contains(classes, p.class))
 }
 
-func matchesChain(parts []selPart, ancestors []Ancestor, tag string, classes []string) bool {
+func matchesChain(parts []selPart, ancestors []ancestor, tag string, classes []string) bool {
 	last := parts[len(parts)-1]
 	if !matchesPart(last, tag, classes) {
 		return false
@@ -136,7 +136,7 @@ func matchesChain(parts []selPart, ancestors []Ancestor, tag string, classes []s
 			return false
 		}
 		if direct {
-			if !matchesPart(parts[pIdx], ancestors[ancIdx].Tag, ancestors[ancIdx].Classes) {
+			if !matchesPart(parts[pIdx], ancestors[ancIdx].tag, ancestors[ancIdx].classes) {
 				return false
 			}
 			direct = parts[pIdx].directChild
@@ -147,7 +147,7 @@ func matchesChain(parts []selPart, ancestors []Ancestor, tag string, classes []s
 		for ancIdx >= 0 {
 			a := ancestors[ancIdx]
 			ancIdx--
-			if matchesPart(parts[pIdx], a.Tag, a.Classes) {
+			if matchesPart(parts[pIdx], a.tag, a.classes) {
 				found = true
 				direct = parts[pIdx].directChild
 				break
@@ -160,12 +160,12 @@ func matchesChain(parts []selPart, ancestors []Ancestor, tag string, classes []s
 	return true
 }
 
-// Style represents the computed formatting of an element.
-type Style struct {
-	Italic, Bold, Underline, Code bool
-	Align                         string
-	Size                          float64
-	Float, Inset, Hidden          bool // non-inherited element properties
+// style represents the computed formatting of an element.
+type style struct {
+	italic, bold, underline, code bool
+	align                         string
+	size                          float64
+	float, inset, hidden          bool // non-inherited element properties
 }
 
 var fontSizeKeywords = map[string]float64{
@@ -216,26 +216,26 @@ func hasInsetMargins(merged declarations) bool {
 	return parseLength(left) >= 0.9 && parseLength(right) >= 0.9
 }
 
-// Compute resolves style without ancestor context.
-func (s *Sheet) Compute(parent Style, tag string, classes []string, inlineCSS string) Style {
-	return s.ComputeWithAncestors(parent, nil, tag, classes, inlineCSS)
+// compute resolves style without ancestor context.
+func (s *sheet) compute(parent style, tag string, classes []string, inlineCSS string) style {
+	return s.computeWithAncestors(parent, nil, tag, classes, inlineCSS)
 }
 
-// ComputeWithAncestors resolves an element's style combining inherited parent styles, HTML tag defaults,
+// computeWithAncestors resolves an element's style combining inherited parent styles, HTML tag defaults,
 // simple and descendant/child stylesheet rules, and inline style attributes.
-func (s *Sheet) ComputeWithAncestors(parent Style, ancestors []Ancestor, tag string, classes []string, inlineCSS string) Style {
-	style := parent
-	style.Float, style.Inset, style.Hidden = false, false, false
+func (s *sheet) computeWithAncestors(parent style, ancestors []ancestor, tag string, classes []string, inlineCSS string) style {
+	st := parent
+	st.float, st.inset, st.hidden = false, false, false
 
 	switch tag {
 	case "i", "em", "cite", "dfn":
-		style.Italic = true
+		st.italic = true
 	case "b", "strong":
-		style.Bold = true
+		st.bold = true
 	case "u", "ins":
-		style.Underline = true
+		st.underline = true
 	case "code", "tt", "kbd", "samp":
-		style.Code = true
+		st.code = true
 	}
 
 	type matched struct {
@@ -279,33 +279,38 @@ func (s *Sheet) ComputeWithAncestors(parent Style, ancestors []Ancestor, tag str
 	maps.Copy(merged, parseDeclarations(inlineCSS))
 
 	if val := merged["font-style"]; val != "" {
-		style.Italic = strings.Contains(val, "italic") || strings.Contains(val, "oblique")
+		st.italic = strings.Contains(val, "italic") || strings.Contains(val, "oblique")
 	}
 	if val := merged["font-weight"]; val != "" {
 		w, _ := strconv.Atoi(val)
-		style.Bold = val == "bold" || val == "bolder" || w >= 600
+		st.bold = val == "bold" || val == "bolder" || w >= 600
 	}
-	if strings.Contains(merged["text-decoration"], "underline") && tag != "a" {
-		style.Underline = true
+	decor := strings.TrimSpace(merged["text-decoration"] + " " + merged["text-decoration-line"])
+	if decor != "" {
+		if tag != "a" && strings.Contains(decor, "underline") {
+			st.underline = true
+		} else if strings.Contains(decor, "none") {
+			st.underline = false
+		}
 	}
-	if strings.Contains(merged["font-family"], "monospace") && tag != "pre" && tag != "body" {
-		style.Code = true
+	if val := merged["font-family"]; val != "" && tag != "pre" && tag != "body" {
+		st.code = strings.Contains(val, "monospace")
 	}
 	if val := merged["text-align"]; val != "" {
-		style.Align = val
+		st.align = val
 	}
 	if val := merged["font-size"]; val != "" {
 		if emSize := parseLength(val); emSize > 0 {
-			style.Size = emSize
+			st.size = emSize
 		}
 	}
 
-	style.Float = merged["float"] == "left" || merged["float"] == "right"
-	style.Hidden = merged["display"] == "none"
-	style.Inset = tag != "body" && hasInsetMargins(merged)
+	st.float = merged["float"] == "left" || merged["float"] == "right"
+	st.hidden = merged["display"] == "none"
+	st.inset = tag != "body" && hasInsetMargins(merged)
 
-	if style.Float {
-		style.Italic, style.Bold, style.Size = parent.Italic, parent.Bold, parent.Size
+	if st.float {
+		st.italic, st.bold, st.size = parent.italic, parent.bold, parent.size
 	}
-	return style
+	return st
 }

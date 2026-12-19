@@ -27,6 +27,10 @@ var tocTitlesByLang = map[string]string{
 	"nl": "Inhoud",
 	"pl": "Spis treści",
 	"ru": "Содержание",
+	"ar": "الفهرس",
+	"he": "תוכן עניינים",
+	"fa": "فهرست مطالب",
+	"ur": "فہرست",
 }
 
 func tocTitleForLang(lang string) string {
@@ -90,13 +94,37 @@ func buildTOCTree(entries []tocEntry, renderItem func(tocEntry) (open, close str
 	return builder.String()
 }
 
-// renderNavXHTML generates the EPUB 3 <nav epub:type="toc"> markup.
-func renderNavXHTML(tocHeading string, entries []tocEntry) string {
+// renderNavXHTML generates the EPUB 3 <nav epub:type="toc"> and <nav epub:type="landmarks"> markup.
+func renderNavXHTML(tocHeading string, entries []tocEntry, hasCover bool, firstChapterHref string) string {
 	items := buildTOCTree(entries, func(e tocEntry) (string, string) {
 		return fmt.Sprintf("<li><a href=\"%s\">%s</a>", e.href, escapeXML(e.title)), "</li>\n"
 	}, [2]string{"\n<ol>\n", "</ol>\n"})
 
-	return "<nav epub:type=\"toc\" id=\"toc\">\n<h2>" + tocHeading + "</h2>\n<ol>\n" + items + "</ol>\n</nav>\n"
+	var landmarks strings.Builder
+	landmarks.WriteString("<nav epub:type=\"landmarks\" id=\"landmarks\" hidden=\"\">\n<ol>\n")
+	if hasCover {
+		landmarks.WriteString("<li><a epub:type=\"cover\" href=\"cover.xhtml\">Cover</a></li>\n")
+	}
+	fmt.Fprintf(&landmarks, "<li><a epub:type=\"toc\" href=\"toc.xhtml\">%s</a></li>\n", escapeXML(tocHeading))
+	fmt.Fprintf(&landmarks, "<li><a epub:type=\"bodymatter\" href=\"%s\">Start</a></li>\n", escapeXML(firstChapterHref))
+	landmarks.WriteString("</ol>\n</nav>\n")
+
+	return "<nav epub:type=\"toc\" role=\"doc-toc\" id=\"toc\">\n<h2>" + escapeXML(tocHeading) + "</h2>\n<ol>\n" + items + "</ol>\n</nav>\n" + landmarks.String()
+}
+
+func tocDepth(entries []tocEntry) int {
+	inPart := false
+	for _, entry := range entries {
+		switch {
+		case entry.level == 1:
+			inPart = true
+		case inPart && entry.level > 1:
+			return 2
+		default:
+			inPart = false
+		}
+	}
+	return 1
 }
 
 // renderNCX generates the EPUB 2 toc.ncx XML for legacy reader compatibility.
@@ -118,9 +146,9 @@ func renderNCX(bookID, title string, entries []tocEntry) string {
 	}, [2]string{"", ""})
 
 	return fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
-<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1"><head><meta name="dtb:uid" content="%s"/></head><docTitle><text>%s</text></docTitle>
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1"><head><meta name="dtb:uid" content="%s"/><meta name="dtb:depth" content="%d"/><meta name="dtb:totalPageCount" content="0"/><meta name="dtb:maxPageNumber" content="0"/></head><docTitle><text>%s</text></docTitle>
 <navMap>
-%s</navMap></ncx>`, escapeXML(bookID), escapeXML(title), navPoints)
+%s</navMap></ncx>`, escapeXML(bookID), tocDepth(entries), escapeXML(title), navPoints)
 }
 
 // modifiedTimestamp returns an ISO-8601 UTC timestamp, honoring SOURCE_DATE_EPOCH for reproducible builds.
@@ -138,6 +166,7 @@ func modifiedTimestamp() string {
 type opfBuilder struct {
 	writer   *epubWriter
 	lang     string
+	rtl      bool
 	manifest strings.Builder
 	spine    strings.Builder
 }
@@ -152,7 +181,7 @@ func (b *opfBuilder) addManifestItem(id, href, mediaType, props string) {
 }
 
 func (b *opfBuilder) addXHTMLToSpine(id, filename, body, pageTitle, props string) {
-	b.writer.writeText("OEBPS/text/"+filename, wrapXHTMLPage(b.lang, pageTitle, body))
+	b.writer.writeText("OEBPS/text/"+filename, wrapXHTMLPage(b.lang, b.rtl, pageTitle, body))
 	b.addManifestItem(id, "text/"+filename, "application/xhtml+xml", props)
 	fmt.Fprintf(&b.spine, "<itemref idref=\"%s\"/>\n", id)
 }
@@ -160,15 +189,15 @@ func (b *opfBuilder) addXHTMLToSpine(id, filename, body, pageTitle, props string
 // standardMetaKeys lists frontmatter keys emitted explicitly as Dublin Core / EPUB 3 elements.
 var standardMetaKeys = map[string]bool{
 	"title": true, "subtitle": true, "author": true, "contributor": true,
-	"language": true, "series": true, "series_index": true, "publisher": true,
-	"date": true, "identifier": true, "identifiers": true, "tags": true,
-	"subject": true, "description": true, "rights": true, "source": true,
-	"type": true, "format": true, "relation": true, "coverage": true,
-	"cover": true, "dcterms:modified": true,
+	"language": true, "direction": true, "series": true, "series_index": true,
+	"publisher": true, "date": true, "identifier": true, "identifiers": true,
+	"tags": true, "subject": true, "description": true, "rights": true,
+	"source": true, "type": true, "format": true, "relation": true,
+	"coverage": true, "cover": true, "dcterms:modified": true,
 }
 
 func isEPUB3PropertyKey(key string) bool {
-	for _, prefix := range []string{"dcterms:", "schema:", "marc:", "media:", "onix:"} {
+	for _, prefix := range []string{"dcterms:", "schema:", "a11y:", "marc:", "media:", "onix:"} {
 		if strings.HasPrefix(key, prefix) {
 			return true
 		}
@@ -260,6 +289,11 @@ func (b *opfBuilder) renderOPF(bookID, title string, meta markdown.Meta, coverIm
 		}
 	}
 
+	spineAttrs := `toc="ncx"`
+	if b.rtl {
+		spineAttrs += ` page-progression-direction="rtl"`
+	}
+
 	return fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
 <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
@@ -270,9 +304,9 @@ func (b *opfBuilder) renderOPF(bookID, title string, meta markdown.Meta, coverIm
 %s</metadata>
 <manifest>
 %s</manifest>
-<spine toc="ncx">
+<spine %s>
 %s</spine>
 </package>
 `, escapeXML(bookID), escapeXML(title), escapeXML(b.lang), modifiedTimestamp(),
-		extraMeta.String(), b.manifest.String(), b.spine.String())
+		extraMeta.String(), b.manifest.String(), spineAttrs, b.spine.String())
 }

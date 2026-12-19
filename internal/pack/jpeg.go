@@ -11,11 +11,11 @@ import (
 
 const maxImagePixels = 50_000_000
 
-// RecompressJPEG performs lossy JPEG recompression at the given quality.
+// recompressJPEG performs lossy JPEG recompression at the given quality.
 // It keeps the original file if savings are under 10%, or if the image is CMYK,
 // exceeds maxImagePixels, or has EXIF orientation metadata (to avoid rotated output).
 // Any embedded ICC color profile segments are preserved in the recompressed output.
-func RecompressJPEG(data []byte, quality int) ([]byte, bool) {
+func recompressJPEG(data []byte, quality int) ([]byte, bool) {
 	cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
 	if err != nil || cfg.ColorModel == color.CMYKModel || cfg.Width*cfg.Height > maxImagePixels {
 		return nil, false

@@ -4,6 +4,7 @@ package markdown
 import (
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 // BlockKind identifies the structural type of a document-level Markdown block.
@@ -33,11 +34,39 @@ var ValidWraps = map[string]bool{
 	WrapEpigraph: true, WrapQuote: true, WrapCenter: true, WrapRight: true,
 }
 
-// Run represents a styled inline text span, line break, inline image, or footnote reference.
+// RunKind identifies the type of an inline run.
+type RunKind uint8
+
+const (
+	RunText RunKind = iota
+	RunCode
+	RunBreak
+	RunImage
+	RunNote
+)
+
+// Style is a bitmask of inline formatting flags applied to a RunText span.
+type Style uint8
+
+const (
+	StyleItalic Style = 1 << iota
+	StyleBold
+	StyleUnderline
+	StyleSup
+	StyleSub
+)
+
+// Has reports whether flag is set in s.
+func (s Style) Has(flag Style) bool { return s&flag != 0 }
+
+// Run represents a styled inline text span, inline code span, line break, inline image, or footnote reference.
 type Run struct {
-	Text                    string
-	I, B, U, Sup, Sub, Code bool
-	Img, Alt, Note          string
+	Kind  RunKind
+	Style Style
+	Text  string // RunText and RunCode
+	Src   string // RunImage
+	Alt   string // RunImage
+	Note  string // RunNote
 }
 
 // Block represents a document-level Markdown element.
@@ -46,12 +75,12 @@ type Block struct {
 	Level   int       // heading level (1-3) for KindHeading
 	Wrap    string    // optional container: "", epigraph, quote, center, right
 	Ordered bool      // true for numbered (<ol>) KindListItem blocks
-	Runs    []Run     // inline content (or single raw text run for KindCode)
+	Runs    []Run     // inline content for KindHeading, KindParagraph, KindListItem
+	Code    string    // raw text for KindCode
 	Src     string    // image path for KindImage
 	Alt     string    // image alt text for KindImage
 	Rows    [][][]Run // cell runs [row][col] for KindTable
 	Header  bool      // true when Rows[0] is a header row (<th>)
-	Size    float64   // used only during unpack: font size in em
 }
 
 // Doc is the full parsed representation of a book.md file.
@@ -66,69 +95,127 @@ type Doc struct {
 func PlainText(runs []Run) string {
 	var b strings.Builder
 	for _, r := range runs {
-		if r.Text == "\n" {
+		switch r.Kind {
+		case RunBreak:
 			b.WriteByte(' ')
-		} else {
+		case RunText, RunCode:
 			b.WriteString(r.Text)
 		}
 	}
 	return strings.Join(strings.Fields(b.String()), " ")
 }
 
-func sameStyle(a, b Run) bool {
-	return a.I == b.I && a.B == b.B && a.U == b.U && a.Sup == b.Sup && a.Sub == b.Sub && a.Code == b.Code &&
-		a.Img == "" && b.Img == "" && a.Note == "" && b.Note == "" && a.Text != "\n" && b.Text != "\n"
+var (
+	spaceRe       = regexp.MustCompile(`[ \t\r\n\f\v]+`)
+	lineBreakRepl = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ")
+)
+
+func appendMerged(dst []Run, r Run) []Run {
+	if last := len(dst) - 1; last >= 0 {
+		prev := &dst[last]
+		if r.Kind == RunText && prev.Kind == RunText && prev.Style == r.Style {
+			if strings.HasSuffix(prev.Text, " ") && strings.HasPrefix(r.Text, " ") {
+				prev.Text += r.Text[1:]
+			} else {
+				prev.Text += r.Text
+			}
+			return dst
+		}
+		if r.Kind == RunCode && prev.Kind == RunCode {
+			prev.Text += r.Text
+			return dst
+		}
+	}
+	return append(dst, r)
 }
 
-var spaceRe = regexp.MustCompile(`[ \t\r\n\f]+`)
-
-// Normalize merges adjacent runs with identical styles, collapses whitespace, and trims edges.
+// Normalize sanitizes runs, hoists leading/trailing spaces out of styled text spans,
+// merges adjacent identical runs, collapses duplicate spaces, and trims edges/breaks.
 func Normalize(runs []Run) []Run {
-	out := make([]Run, 0, len(runs))
+	// Stage 1: sanitize and merge identical adjacent runs.
+	stage1 := make([]Run, 0, len(runs))
 	for _, r := range runs {
-		if r.Text != "\n" {
-			if !r.Code {
-				r.Text = spaceRe.ReplaceAllString(r.Text, " ")
+		switch r.Kind {
+		case RunBreak:
+		case RunCode:
+			r.Style = 0
+			r.Text = lineBreakRepl.Replace(r.Text)
+			if r.Text == "" {
+				continue
 			}
-			if r.Text == "" && r.Img == "" && r.Note == "" {
+		case RunText:
+			r.Text = spaceRe.ReplaceAllString(r.Text, " ")
+			if r.Text == "" {
+				continue
+			}
+			if r.Text == " " {
+				r.Style = 0
+			}
+		case RunImage:
+			if r.Src == "" {
+				continue
+			}
+		case RunNote:
+			if r.Note == "" {
 				continue
 			}
 		}
-		if last := len(out) - 1; last >= 0 && sameStyle(out[last], r) {
-			if !r.Code && strings.HasSuffix(out[last].Text, " ") && strings.HasPrefix(r.Text, " ") {
-				out[last].Text += r.Text[1:]
-			} else {
-				out[last].Text += r.Text
+		stage1 = appendMerged(stage1, r)
+	}
+
+	// Stage 2: hoist leading/trailing spaces out of styled RunText spans, then
+	// Stage 3: re-merge adjacent identical runs so hoisted spaces deduplicate cleanly.
+	out := make([]Run, 0, len(stage1))
+	for _, r := range stage1 {
+		if r.Kind == RunText && r.Style != 0 {
+			leadSpace := strings.HasPrefix(r.Text, " ")
+			if leadSpace {
+				r.Text = r.Text[1:]
+			}
+			trailSpace := strings.HasSuffix(r.Text, " ")
+			if trailSpace {
+				r.Text = r.Text[:len(r.Text)-1]
+			}
+			if leadSpace {
+				out = appendMerged(out, Run{Kind: RunText, Text: " "})
+			}
+			if r.Text != "" {
+				out = appendMerged(out, r)
+			}
+			if trailSpace {
+				out = appendMerged(out, Run{Kind: RunText, Text: " "})
 			}
 			continue
 		}
-		out = append(out, r)
+		out = appendMerged(out, r)
 	}
 
-	isBlank := func(r Run) bool { return !r.Code && r.Img == "" && r.Note == "" && strings.TrimSpace(r.Text) == "" }
-	for len(out) > 0 && isBlank(out[0]) {
+	isEdgeBlank := func(r Run) bool {
+		return r.Kind == RunBreak || (r.Kind == RunText && strings.TrimSpace(r.Text) == "")
+	}
+	for len(out) > 0 && isEdgeBlank(out[0]) {
 		out = out[1:]
 	}
-	for len(out) > 0 && isBlank(out[len(out)-1]) {
+	for len(out) > 0 && isEdgeBlank(out[len(out)-1]) {
 		out = out[:len(out)-1]
 	}
 	if len(out) > 0 {
-		if !out[0].Code {
-			out[0].Text = strings.TrimLeft(out[0].Text, " ")
+		if out[0].Kind == RunText {
+			out[0].Text = strings.TrimLeftFunc(out[0].Text, unicode.IsSpace)
 		}
-		if !out[len(out)-1].Code {
-			out[len(out)-1].Text = strings.TrimRight(out[len(out)-1].Text, " ")
+		if out[len(out)-1].Kind == RunText {
+			out[len(out)-1].Text = strings.TrimRightFunc(out[len(out)-1].Text, unicode.IsSpace)
 		}
 	}
 
 	for i := range out {
-		if out[i].Text != "\n" {
+		if out[i].Kind != RunBreak {
 			continue
 		}
-		if i > 0 && out[i-1].Text != "\n" && !out[i-1].Code {
+		if i > 0 && out[i-1].Kind == RunText {
 			out[i-1].Text = strings.TrimRight(out[i-1].Text, " ")
 		}
-		if i+1 < len(out) && out[i+1].Text != "\n" && !out[i+1].Code {
+		if i+1 < len(out) && out[i+1].Kind == RunText {
 			out[i+1].Text = strings.TrimLeft(out[i+1].Text, " ")
 		}
 	}

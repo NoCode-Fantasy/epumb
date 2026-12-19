@@ -45,15 +45,19 @@ func formatCodeSpan(s string) string {
 }
 
 var (
-	blockStartRe = regexp.MustCompile(`^(#|- |:::|` + "```" + `|\||---|!\[|\[\^)`)
-	olStartRe    = regexp.MustCompile(`^(\d+)\. `)
+	blockStartRe     = regexp.MustCompile(`^(#|- |:::|\||---)`)
+	olStartRe        = regexp.MustCompile(`^(\d+)\. `)
+	noteDefStartRe   = regexp.MustCompile(`^(\[\^[^\]\s]+\]):`)
 )
 
 func guardBlockStart(line string) string {
 	if m := olStartRe.FindStringSubmatch(line); m != nil {
 		return m[1] + `\. ` + line[len(m[0]):]
 	}
-	if blockStartRe.MatchString(line) && !strings.HasPrefix(line, "![") && !strings.HasPrefix(line, "[^") {
+	if m := noteDefStartRe.FindStringSubmatch(line); m != nil {
+		return m[1] + `\:` + line[len(m[0]):]
+	}
+	if blockStartRe.MatchString(line) {
 		return "\\" + line
 	}
 	return line
@@ -63,26 +67,30 @@ func guardBlockStart(line string) string {
 func InlineMD(runs []Run) string {
 	var b strings.Builder
 	for idx, r := range runs {
-		switch {
-		case r.Img != "":
-			fmt.Fprintf(&b, "![%s](%s)", escapeAlt(r.Alt), r.Img)
-		case r.Note != "":
+		switch r.Kind {
+		case RunImage:
+			fmt.Fprintf(&b, "![%s](%s)", escapeAlt(r.Alt), r.Src)
+		case RunNote:
 			fmt.Fprintf(&b, "[^%s]", r.Note)
-		case r.Text == "\n":
+		case RunBreak:
 			b.WriteString("\\\n")
-		case r.Code:
-			b.WriteString(formatCodeSpan(r.Text))
+		case RunCode:
+			b.WriteString(formatCodeSpan(lineBreakRepl.Replace(r.Text)))
 		default:
-			core := strings.TrimSpace(r.Text)
+			core := strings.Trim(r.Text, " ")
 			if core == "" {
 				b.WriteString(r.Text)
 				continue
 			}
 			leadIdx := strings.Index(r.Text, core)
-			b.WriteString(r.Text[:leadIdx])
+			lead := r.Text[:leadIdx]
+			if idx > 0 && runs[idx-1].Kind == RunText && strings.HasSuffix(b.String(), " ") {
+				lead = strings.TrimLeft(lead, " ")
+			}
+			b.WriteString(lead)
 
 			italicDelim := "_"
-			if r.I && !r.B && !r.U && !r.Sup && !r.Sub {
+			if r.Style == StyleItalic {
 				firstCore, _ := utf8.DecodeRuneInString(core)
 				lastCore, _ := utf8.DecodeLastRuneInString(core)
 				prevWord := false
@@ -93,8 +101,7 @@ func InlineMD(runs []Run) string {
 				nextWord := false
 				if leadIdx+len(core) == len(r.Text) && idx+1 < len(runs) {
 					nxt := runs[idx+1]
-					if nxt.Img == "" && nxt.Note == "" && !nxt.Code && nxt.Text != "\n" &&
-						!nxt.U && !nxt.Sup && !nxt.Sub && !nxt.B && !nxt.I {
+					if nxt.Kind == RunText && nxt.Style == 0 {
 						nextRune, _ := utf8.DecodeRuneInString(nxt.Text)
 						nextWord = isWordRune(nextRune)
 					}
@@ -108,11 +115,11 @@ func InlineMD(runs []Run) string {
 				on          bool
 				open, close string
 			}{
-				{r.U, "<u>", "</u>"},
-				{r.Sup, "<sup>", "</sup>"},
-				{r.Sub, "<sub>", "</sub>"},
-				{r.B, "**", "**"},
-				{r.I, italicDelim, italicDelim},
+				{r.Style.Has(StyleUnderline), "<u>", "</u>"},
+				{r.Style.Has(StyleSup), "<sup>", "</sup>"},
+				{r.Style.Has(StyleSub), "<sub>", "</sub>"},
+				{r.Style.Has(StyleBold), "**", "**"},
+				{r.Style.Has(StyleItalic), italicDelim, italicDelim},
 			}
 			for _, t := range tags {
 				if t.on {
@@ -205,13 +212,15 @@ func WriteBlocks(b *strings.Builder, blocks []Block) {
 
 		switch block.Kind {
 		case KindHeading:
-			var notes []Run
-			for _, r := range block.Runs {
-				if r.Note != "" {
-					notes = append(notes, r)
+			headingRuns := make([]Run, len(block.Runs))
+			for i, r := range block.Runs {
+				if r.Kind == RunBreak {
+					headingRuns[i] = Run{Kind: RunText, Text: " "}
+				} else {
+					headingRuns[i] = r
 				}
 			}
-			fmt.Fprintf(b, "%s %s%s\n\n", strings.Repeat("#", block.Level), EscapeText(PlainText(block.Runs)), InlineMD(notes))
+			fmt.Fprintf(b, "%s %s\n\n", strings.Repeat("#", block.Level), InlineMD(Normalize(headingRuns)))
 
 		case KindParagraph:
 			b.WriteString(guardBlockStart(InlineMD(block.Runs)))
@@ -228,10 +237,7 @@ func WriteBlocks(b *strings.Builder, blocks []Block) {
 			}
 
 		case KindCode:
-			code := ""
-			if len(block.Runs) > 0 {
-				code = block.Runs[0].Text
-			}
+			code := block.Code
 			fence := "```"
 			for strings.Contains(code, fence) {
 				fence += "`"

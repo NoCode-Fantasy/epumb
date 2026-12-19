@@ -25,9 +25,9 @@ type chapter struct {
 	notes []string
 }
 
-// Packer converts a parsed Markdown document into XHTML chapters while tracking
+// packer converts a parsed Markdown document into XHTML chapters while tracking
 // referenced images, footnotes, and warnings.
-type Packer struct {
+type packer struct {
 	doc       markdown.Doc
 	images    []string          // source image paths in first-seen order
 	names     map[string]string // source path -> EPUB path (images/name)
@@ -36,9 +36,8 @@ type Packer struct {
 	refSeen   map[string]bool
 }
 
-// NewPacker creates a Packer for the given parsed Markdown document.
-func NewPacker(doc markdown.Doc) *Packer {
-	return &Packer{
+func newPacker(doc markdown.Doc) *packer {
+	return &packer{
 		doc:       doc,
 		names:     map[string]string{},
 		usedNames: map[string]bool{},
@@ -47,11 +46,12 @@ func NewPacker(doc markdown.Doc) *Packer {
 	}
 }
 
-func (p *Packer) warn(format string, args ...any) {
+func (p *packer) warn(format string, args ...any) {
 	p.doc.Warn = append(p.doc.Warn, fmt.Sprintf(format, args...))
 }
 
-func (p *Packer) registerImage(src string) string {
+func (p *packer) registerImage(src string) string {
+	src = path.Clean(strings.ReplaceAll(src, "\\", "/"))
 	if existing, ok := p.names[src]; ok {
 		return existing
 	}
@@ -63,11 +63,11 @@ func (p *Packer) registerImage(src string) string {
 	return outName
 }
 
-func (p *Packer) imgTag(src, alt string) string {
+func (p *packer) imgTag(src, alt string) string {
 	return fmt.Sprintf(`<img src="../%s" alt="%s"/>`, escapeXML(p.registerImage(src)), escapeXML(alt))
 }
 
-func (p *Packer) noteIndex(id string) int {
+func (p *packer) noteIndex(id string) int {
 	if p.noteNum[id] == 0 {
 		p.noteNum[id] = len(p.noteNum) + 1
 	}
@@ -75,14 +75,14 @@ func (p *Packer) noteIndex(id string) int {
 }
 
 // inlineXHTML renders Runs into XHTML inline markup and tracks footnotes referenced by chapter ch.
-func (p *Packer) inlineXHTML(runs []markdown.Run, ch *chapter) string {
+func (p *packer) inlineXHTML(runs []markdown.Run, ch *chapter) string {
 	var b strings.Builder
 	for _, r := range runs {
-		switch {
-		case r.Img != "":
-			b.WriteString(p.imgTag(r.Img, r.Alt))
+		switch r.Kind {
+		case markdown.RunImage:
+			b.WriteString(p.imgTag(r.Src, r.Alt))
 
-		case r.Note != "":
+		case markdown.RunNote:
 			if _, ok := p.doc.Notes[r.Note]; !ok {
 				p.warn("undefined footnote: [^%s]", r.Note)
 				continue
@@ -96,12 +96,12 @@ func (p *Packer) inlineXHTML(runs []markdown.Run, ch *chapter) string {
 				p.refSeen[key] = true
 				refIDAttr = fmt.Sprintf(` id="ref%d"`, num)
 			}
-			fmt.Fprintf(&b, `<sup><a epub:type="noteref"%s href="#fn%d">%s</a></sup>`, refIDAttr, num, escapeXML(r.Note))
+			fmt.Fprintf(&b, `<sup><a epub:type="noteref" role="doc-noteref"%s href="#fn%d">%s</a></sup>`, refIDAttr, num, escapeXML(r.Note))
 
-		case r.Text == "\n":
+		case markdown.RunBreak:
 			b.WriteString("<br/>")
 
-		case r.Code:
+		case markdown.RunCode:
 			b.WriteString("<code>")
 			xml.EscapeText(&b, []byte(r.Text))
 			b.WriteString("</code>")
@@ -111,11 +111,11 @@ func (p *Packer) inlineXHTML(runs []markdown.Run, ch *chapter) string {
 				on  bool
 				tag string
 			}{
-				{r.Sup, "sup"},
-				{r.Sub, "sub"},
-				{r.U, "u"},
-				{r.B, "strong"},
-				{r.I, "em"},
+				{r.Style.Has(markdown.StyleSup), "sup"},
+				{r.Style.Has(markdown.StyleSub), "sub"},
+				{r.Style.Has(markdown.StyleUnderline), "u"},
+				{r.Style.Has(markdown.StyleBold), "strong"},
+				{r.Style.Has(markdown.StyleItalic), "em"},
 			}
 			for _, t := range tags {
 				if t.on {
@@ -133,8 +133,8 @@ func (p *Packer) inlineXHTML(runs []markdown.Run, ch *chapter) string {
 	return b.String()
 }
 
-// Chapters splits document blocks into separate XHTML chapter files at #, ##, and --- boundaries.
-func (p *Packer) Chapters() []*chapter {
+// chapters splits document blocks into separate XHTML chapter files at #, ##, and --- boundaries.
+func (p *packer) chapters() []*chapter {
 	var result []*chapter
 	var cur *chapter
 	currentWrap := ""
@@ -211,19 +211,24 @@ func (p *Packer) Chapters() []*chapter {
 			id := ch.notes[i]
 			num := p.noteIndex(id)
 			fmt.Fprintf(&ch.body,
-				"<aside epub:type=\"footnote\" class=\"footnote\" id=\"fn%d\"><p><a href=\"#ref%d\">%s</a>. %s</p></aside>\n",
+				"<aside epub:type=\"footnote\" role=\"doc-footnote\" class=\"footnote\" id=\"fn%d\"><p><a href=\"#ref%d\">%s</a>. %s</p></aside>\n",
 				num, num, escapeXML(id), p.inlineXHTML(p.doc.Notes[id], ch))
 		}
 	}
+	var unused []string
 	for id := range p.doc.Notes {
 		if p.noteNum[id] == 0 {
-			p.warn("unused footnote skipped: [^%s]", id)
+			unused = append(unused, id)
 		}
+	}
+	slices.Sort(unused)
+	for _, id := range unused {
+		p.warn("unused footnote skipped: [^%s]", id)
 	}
 	return result
 }
 
-func (p *Packer) writeBlock(ch *chapter, block markdown.Block, wantList string, listTag *string) {
+func (p *packer) writeBlock(ch *chapter, block markdown.Block, wantList string, listTag *string) {
 	switch block.Kind {
 	case markdown.KindHeading:
 		if block.Level <= 2 && ch.title == "" {
@@ -242,11 +247,7 @@ func (p *Packer) writeBlock(ch *chapter, block markdown.Block, wantList string, 
 		fmt.Fprintf(&ch.body, "<li>%s</li>\n", p.inlineXHTML(block.Runs, ch))
 
 	case markdown.KindCode:
-		code := ""
-		if len(block.Runs) > 0 {
-			code = block.Runs[0].Text
-		}
-		fmt.Fprintf(&ch.body, "<pre><code>%s</code></pre>\n", strings.ReplaceAll(escapeXML(code), "&#xA;", "\n"))
+		fmt.Fprintf(&ch.body, "<pre><code>%s</code></pre>\n", strings.ReplaceAll(escapeXML(block.Code), "&#xA;", "\n"))
 
 	case markdown.KindBreak:
 		ch.body.WriteString("<p class=\"break\">* * *</p>\n")
@@ -271,13 +272,17 @@ func (p *Packer) writeBlock(ch *chapter, block markdown.Block, wantList string, 
 	}
 }
 
-func wrapXHTMLPage(lang, title, body string) string {
+func wrapXHTMLPage(lang string, rtl bool, title, body string) string {
+	dirAttr := ""
+	if rtl {
+		dirAttr = ` dir="rtl"`
+	}
 	return fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="%[1]s" lang="%[1]s">
-<head><title>%[2]s</title><link rel="stylesheet" type="text/css" href="../styles/style.css"/></head>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="%[1]s" lang="%[1]s"%[2]s>
+<head><title>%[3]s</title><link rel="stylesheet" type="text/css" href="../styles/style.css"/></head>
 <body>
-%[3]s</body>
+%[4]s</body>
 </html>
-`, escapeXML(lang), escapeXML(title), body)
+`, escapeXML(lang), dirAttr, escapeXML(title), body)
 }

@@ -92,7 +92,7 @@ type footnoteItem struct {
 type unpacker struct {
 	book       *epub.Book
 	opt        Options
-	sheets     map[string]*Sheet // per-spine-file CSS rules
+	sheets     map[string]*sheet // per-spine-file CSS rules
 	outDir     string
 	images     map[string]string // archive zip path -> images/name
 	usedNames  map[string]bool
@@ -103,11 +103,11 @@ type unpacker struct {
 	noteList   []footnoteItem
 }
 
-func (u *unpacker) sheetFor(filePath string) *Sheet {
+func (u *unpacker) sheetFor(filePath string) *sheet {
 	if s := u.sheets[filePath]; s != nil {
 		return s
 	}
-	return NewSheet()
+	return newSheet()
 }
 
 // Unpack extracts an EPUB file into a clean Markdown folder structure.
@@ -128,7 +128,7 @@ func Unpack(inputPath, outputDir string, opt Options) (*Report, error) {
 		book:       book,
 		opt:        opt,
 		outDir:     outputDir,
-		sheets:     map[string]*Sheet{},
+		sheets:     map[string]*sheet{},
 		images:     map[string]string{},
 		usedNames:  map[string]bool{},
 		unknown:    map[string]*classStat{},
@@ -147,14 +147,16 @@ func Unpack(inputPath, outputDir string, opt Options) (*Report, error) {
 	}
 
 	mainBlocks, removedBlocks, removedNames := u.extractSections(docs, &coverName)
+	notes := filterReferencedNotes(mainBlocks, u.extractNotes())
 
-	PromoteBackMatter(mainBlocks, book.MetaValue("language"))
-	if book.MetaValue("title") == "" {
+	promoteBackMatter(mainBlocks, book.MetaValue("language"))
+	meta := markdown.Meta(u.book.Meta).Clone()
+	if meta.Get("title") == "" {
 		// Fall back to filename because pack requires a non-empty title.
-		book.Meta["title"] = []string{strings.TrimSuffix(filepath.Base(inputPath), filepath.Ext(inputPath))}
+		meta.Set("title", strings.TrimSuffix(filepath.Base(inputPath), filepath.Ext(inputPath)))
 	}
 
-	mdText, referencedImgs := u.renderBookMarkdown(mainBlocks, coverName)
+	mdText, referencedImgs := renderBookMarkdown(meta, mainBlocks, notes, coverName)
 	var removedBuf strings.Builder
 	markdown.WriteBlocks(&removedBuf, imagesAsText(removedBlocks))
 
@@ -163,7 +165,7 @@ func Unpack(inputPath, outputDir string, opt Options) (*Report, error) {
 		return nil, err
 	}
 
-	return u.buildReport(mdPath, mainBlocks, imageCount, fontCount, removedNames), nil
+	return u.buildReport(mdPath, mainBlocks, len(notes), imageCount, fontCount, removedNames), nil
 }
 
 // loadDocuments parses spine XHTML documents, detects footnotes, and builds a scoped CSS
@@ -217,11 +219,11 @@ func (u *unpacker) loadDocuments() (map[string]*html.Node, error) {
 		if doc == nil {
 			continue
 		}
-		sheet := NewSheet()
+		s := newSheet()
 		if !anyLinkedCSS {
 			for _, cssPath := range u.book.CSS {
 				if css := readCSS(cssPath); css != "" {
-					sheet.Add(css)
+					s.add(css)
 				}
 			}
 		}
@@ -235,17 +237,17 @@ func (u *unpacker) loadDocuments() (map[string]*html.Node, error) {
 					if href := strings.TrimSpace(attr(node, "href")); href != "" {
 						cssPath, _ := epub.Resolve(filePath, href)
 						if css := readCSS(cssPath); css != "" {
-							sheet.Add(css)
+							s.add(css)
 						}
 					}
 				}
 			case "style":
 				if css := rawText(node); css != "" {
-					sheet.Add(css)
+					s.add(css)
 				}
 			}
 		})
-		u.sheets[filePath] = sheet
+		u.sheets[filePath] = s
 	}
 
 	return docs, nil
@@ -281,19 +283,11 @@ func rawText(node *html.Node) string {
 	return b.String()
 }
 
-func isLikelyCoverPage(filePath, imgSrc string) bool {
-	for _, s := range []string{strings.ToLower(path.Base(filePath)), strings.ToLower(path.Base(imgSrc))} {
-		if strings.Contains(s, "cover") || strings.Contains(s, "kapak") || strings.Contains(s, "titlepage") {
-			return true
-		}
-	}
-	return false
-}
-
 // extractSections converts each spine document's <body> into main content or removed.md boilerplate.
 func (u *unpacker) extractSections(docs map[string]*html.Node, coverName *string) (mainBlocks, removedBlocks []markdown.Block, removedNames []string) {
 	prevWasShort := false
 	firstContentSeen := false
+	hasSubstantialBody := false
 
 	for _, filePath := range u.book.Spine {
 		doc := docs[filePath]
@@ -306,30 +300,30 @@ func (u *unpacker) extractSections(docs map[string]*html.Node, coverName *string
 		}
 
 		w := &walker{unpacker: u, file: filePath, sheet: u.sheetFor(filePath)}
-		w.Block(bodyNode, walkContext{style: Style{Size: 1}})
+		w.block(bodyNode, walkContext{style: style{size: 1}})
 
 		// Promote a non-manifest opening cover page (e.g. cover.xhtml or Calibre titlepage.xhtml with 1 image).
-		if !firstContentSeen && *coverName == "" && len(w.blocks) == 1 && w.blocks[0].Kind == markdown.KindImage &&
-			isLikelyCoverPage(filePath, w.blocks[0].Src) {
-			*coverName = w.blocks[0].Src
+		if !firstContentSeen && *coverName == "" && len(w.blocks) == 1 && w.blocks[0].block.Kind == markdown.KindImage &&
+			isLikelyCoverPage(filePath, w.blocks[0].block.Src) {
+			*coverName = w.blocks[0].block.Src
 			firstContentSeen = true
 			continue
 		}
 		firstContentSeen = firstContentSeen || len(w.blocks) > 0
 
 		// Strip duplicate cover image blocks from the text flow.
-		blocks := slices.DeleteFunc(w.blocks, func(b markdown.Block) bool {
-			return *coverName != "" && b.Kind == markdown.KindImage && b.Src == *coverName
+		ubs := slices.DeleteFunc(w.blocks, func(ub unpackBlock) bool {
+			return *coverName != "" && ub.block.Kind == markdown.KindImage && ub.block.Src == *coverName
 		})
-		blocks = dropEdgeBreaks(blocks)
-		if len(blocks) == 0 {
+		ubs = dropEdgeUnpackBreaks(ubs)
+		if len(ubs) == 0 {
 			continue
 		}
 
 		tocLabel := u.book.TOC[filePath]
-		blocks = u.sectionHeading(blocks, tocLabel)
+		blocks := u.sectionHeading(ubs, tocLabel)
 
-		if reason := u.nonBookReason(filePath, tocLabel, blocks); reason != "" && !u.opt.KeepAll {
+		if reason := u.nonBookReason(filePath, tocLabel, blocks, hasSubstantialBody); reason != "" && !u.opt.KeepAll {
 			removedBlocks = append(removedBlocks, blocks...)
 			removedBlocks = append(removedBlocks, markdown.Block{Kind: markdown.KindPage})
 			removedNames = append(removedNames, fmt.Sprintf("%s (%s)", path.Base(filePath), reason))
@@ -337,7 +331,11 @@ func (u *unpacker) extractSections(docs map[string]*html.Node, coverName *string
 		}
 
 		// Preserve explicit page breaks around short headingless sections.
-		isShort := textRuneCount(blocks) < 600
+		runes := textRuneCount(blocks)
+		isShort := runes < 600
+		if runes >= 600 {
+			hasSubstantialBody = true
+		}
 		if blocks[0].Kind != markdown.KindHeading && len(mainBlocks) > 0 && (isShort || prevWasShort) {
 			mainBlocks = append(mainBlocks, markdown.Block{Kind: markdown.KindPage})
 		}
@@ -353,15 +351,15 @@ func (u *unpacker) extractSections(docs map[string]*html.Node, coverName *string
 func imagesAsText(blocks []markdown.Block) []markdown.Block {
 	placeholder := func(runs []markdown.Run) {
 		for i, r := range runs {
-			if r.Img != "" {
-				runs[i] = markdown.Run{Text: "[image]"}
+			if r.Kind == markdown.RunImage {
+				runs[i] = markdown.Run{Kind: markdown.RunText, Text: "[image]"}
 			}
 		}
 	}
 	out := slices.Clone(blocks)
 	for i, b := range out {
 		if b.Kind == markdown.KindImage {
-			out[i] = markdown.Block{Kind: markdown.KindParagraph, Wrap: b.Wrap, Runs: []markdown.Run{{Text: "[image]"}}}
+			out[i] = markdown.Block{Kind: markdown.KindParagraph, Wrap: b.Wrap, Runs: []markdown.Run{{Kind: markdown.RunText, Text: "[image]"}}}
 			continue
 		}
 		b.Runs = slices.Clone(b.Runs)
@@ -380,8 +378,8 @@ func imagesAsText(blocks []markdown.Block) []markdown.Block {
 
 func collectRunsImages(runs []markdown.Run, dst map[string]bool) {
 	for _, r := range runs {
-		if r.Img != "" {
-			dst[r.Img] = true
+		if r.Kind == markdown.RunImage && r.Src != "" {
+			dst[r.Src] = true
 		}
 	}
 }
@@ -400,27 +398,80 @@ func collectBlockImages(blocks []markdown.Block, dst map[string]bool) {
 	}
 }
 
-func (u *unpacker) renderBookMarkdown(mainBlocks []markdown.Block, coverName string) (string, map[string]bool) {
+// filterReferencedNotes keeps only footnotes reachable from mainBlocks (directly or via nested note refs),
+// preventing orphan footnotes (and their images) from pages moved to removed.md.
+func filterReferencedNotes(mainBlocks []markdown.Block, notes []extractedNote) []extractedNote {
+	if len(notes) == 0 {
+		return nil
+	}
+	byID := make(map[string]extractedNote, len(notes))
+	for _, n := range notes {
+		byID[n.id] = n
+	}
+
+	referenced := map[string]bool{}
+	var queue []string
+	enqueue := func(id string) {
+		if id != "" && !referenced[id] {
+			if _, ok := byID[id]; ok {
+				referenced[id] = true
+				queue = append(queue, id)
+			}
+		}
+	}
+	collectRuns := func(runs []markdown.Run) {
+		for _, r := range runs {
+			if r.Kind == markdown.RunNote {
+				enqueue(r.Note)
+			}
+		}
+	}
+	for _, b := range mainBlocks {
+		collectRuns(b.Runs)
+		for _, row := range b.Rows {
+			for _, cell := range row {
+				collectRuns(cell)
+			}
+		}
+	}
+	for len(queue) > 0 {
+		id := queue[0]
+		queue = queue[1:]
+		runs, _ := markdown.ParseInline(byID[id].text)
+		collectRuns(runs)
+	}
+
+	out := make([]extractedNote, 0, len(referenced))
+	for _, n := range notes {
+		if referenced[n.id] {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// renderBookMarkdown is a pure serializer: it mutates no DOM, registers no images, and changes no unpacker state.
+func renderBookMarkdown(meta markdown.Meta, mainBlocks []markdown.Block, notes []extractedNote, coverName string) (string, map[string]bool) {
 	referenced := map[string]bool{}
 	if coverName != "" {
 		referenced[coverName] = true
 	}
 	collectBlockImages(mainBlocks, referenced)
 
-	var out strings.Builder
-	meta := markdown.Meta(u.book.Meta).Clone()
+	outMeta := meta.Clone()
 	if coverName != "" {
-		meta.Set("cover", coverName)
+		outMeta.Set("cover", coverName)
 	}
-	markdown.WriteFrontmatter(&out, meta)
+
+	var out strings.Builder
+	markdown.WriteFrontmatter(&out, outMeta)
 	markdown.WriteBlocks(&out, mainBlocks)
 
-	for _, note := range u.noteList {
-		text, noteImgs := u.noteText(note.file, note.node)
-		for _, img := range noteImgs {
+	for _, note := range notes {
+		for _, img := range note.images {
 			referenced[img] = true
 		}
-		fmt.Fprintf(&out, "[^%s]: %s\n\n", note.id, text)
+		fmt.Fprintf(&out, "[^%s]: %s\n\n", note.id, note.text)
 	}
 	return out.String(), referenced
 }
@@ -495,6 +546,7 @@ func (u *unpacker) writeOutput(mdPath, mdText, removedText string, referencedImg
 		return imageCount, fontCount, err
 	}
 	if err := os.Rename(tmpPath, mdPath); err != nil {
+		os.Remove(tmpPath)
 		return imageCount, fontCount, err
 	}
 
@@ -564,10 +616,10 @@ func (u *unpacker) writeFonts() (int, error) {
 	return writtenCount, nil
 }
 
-func (u *unpacker) buildReport(mdPath string, mainBlocks []markdown.Block, imageCount, fontCount int, removedNames []string) *Report {
+func (u *unpacker) buildReport(mdPath string, mainBlocks []markdown.Block, footnoteCount, imageCount, fontCount int, removedNames []string) *Report {
 	report := &Report{
 		MarkdownPath: mdPath,
-		Footnotes:    len(u.noteList),
+		Footnotes:    footnoteCount,
 		Images:       imageCount,
 		Fonts:        fontCount,
 		RemovedPages: removedNames,

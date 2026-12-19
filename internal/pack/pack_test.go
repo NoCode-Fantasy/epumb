@@ -1,0 +1,343 @@
+package pack
+
+import (
+	"archive/zip"
+	"epubmd/internal/epub"
+	"epubmd/internal/markdown"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func readEntry(t *testing.T, zr *zip.ReadCloser, name string) string {
+	t.Helper()
+	for _, f := range zr.File {
+		if f.Name == name {
+			r, err := f.Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			data, err := io.ReadAll(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(data)
+		}
+	}
+	t.Fatalf("entry %s not found in zip", name)
+	return ""
+}
+
+func TestPackFontSelection(t *testing.T) {
+	dir := t.TempDir()
+	srcDir := filepath.Join(dir, "book")
+	os.MkdirAll(filepath.Join(srcDir, "fonts"), 0o755)
+	for _, name := range []string{"Book-Light.ttf", "Book-Medium.ttf", "Book-Regular.ttf", "Book-Bold.ttf"} {
+		os.WriteFile(filepath.Join(srcDir, "fonts", name), []byte("font"), 0o644)
+	}
+	os.WriteFile(filepath.Join(srcDir, "book.md"), []byte("---\ntitle: T\n---\n\n## One\n\nText.\n"), 0o644)
+
+	outPath := filepath.Join(dir, "o.epub")
+	if _, err := Pack(srcDir, outPath, Options{}); err != nil {
+		t.Fatal(err)
+	}
+
+	zr, err := zip.OpenReader(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zr.Close()
+
+	var archived []string
+	for _, f := range zr.File {
+		if strings.HasPrefix(f.Name, "OEBPS/fonts/") {
+			archived = append(archived, filepath.Base(f.Name))
+		}
+	}
+	slices.Sort(archived)
+	if want := []string{"Book-Bold.ttf", "Book-Regular.ttf"}; !slices.Equal(archived, want) {
+		t.Errorf("packaged fonts %v, want %v", archived, want)
+	}
+	css := readEntry(t, zr, "OEBPS/styles/style.css")
+	if !strings.Contains(css, "Book-Regular.ttf") || strings.Contains(css, "Book-Medium.ttf") {
+		t.Errorf("unexpected @font-face rules:\n%s", css)
+	}
+}
+
+func TestPackMultiFontFamilySelection(t *testing.T) {
+	dir := t.TempDir()
+	srcDir := filepath.Join(dir, "book")
+	os.MkdirAll(filepath.Join(srcDir, "fonts"), 0o755)
+	for _, name := range []string{
+		"CinzelDecorative-Regular.otf",
+		"JetBrainsMono-Regular.ttf",
+		"Literata-Regular.ttf",
+		"Literata-Italic.ttf",
+	} {
+		os.WriteFile(filepath.Join(srcDir, "fonts", name), []byte("font"), 0o644)
+	}
+	os.WriteFile(filepath.Join(srcDir, "book.md"), []byte("---\ntitle: T\n---\n\n## One\n\nText.\n"), 0o644)
+
+	outEPUB := filepath.Join(dir, "o.epub")
+	report, err := Pack(srcDir, outEPUB, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Fonts != 2 {
+		t.Errorf("expected 2 body family fonts packaged, got %d", report.Fonts)
+	}
+
+	book, err := epub.OpenBook(outEPUB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer book.Close()
+
+	cssBytes, err := book.Read("OEBPS/styles/style.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	css := string(cssBytes)
+	if !strings.Contains(css, "Literata-Regular.ttf") || !strings.Contains(css, "Literata-Italic.ttf") {
+		t.Errorf("expected Literata body family in CSS:\n%s", css)
+	}
+	if strings.Contains(css, "CinzelDecorative") || strings.Contains(css, "JetBrainsMono") {
+		t.Errorf("decorative/mono fonts should not be chosen as body font:\n%s", css)
+	}
+}
+
+func TestPackZipEntriesAreWellFormed(t *testing.T) {
+	dir := t.TempDir()
+	srcDir := filepath.Join(dir, "book")
+	os.MkdirAll(srcDir, 0o755)
+	os.WriteFile(filepath.Join(srcDir, "book.md"), []byte("---\ntitle: T\n---\n\n## One\n\nText.\n"), 0o644)
+
+	outPath := filepath.Join(dir, "o.epub")
+	if _, err := Pack(srcDir, outPath, Options{}); err != nil {
+		t.Fatal(err)
+	}
+
+	zr, err := zip.OpenReader(outPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zr.Close()
+
+	for _, f := range zr.File {
+		if y, m, d := f.Modified.Date(); y != 1980 || m != 1 || d != 1 {
+			t.Errorf("%s: modified %v, want 1980-01-01", f.Name, f.Modified)
+		}
+	}
+	if first := zr.File[0]; len(first.Extra) != 0 {
+		t.Errorf("mimetype entry must not carry extra fields, got %d bytes", len(first.Extra))
+	}
+}
+
+func TestPackRTLAndLandmarksAndA11yAndNCXDepth(t *testing.T) {
+	cases := []struct {
+		name      string
+		meta      string
+		body      string
+		wantRTL   bool
+		wantDepth string
+		wantTOCH  string
+	}{
+		{
+			name:      "Arabic auto RTL with depth 2",
+			meta:      "title: كتاب\nlanguage: ar\na11y:certifiedBy: Tester\nschema:accessMode: textual\n",
+			body:      "# الجزء الأول\n\n## الفصل الأول\n\nمرحبا[^1].\n\n[^1]: هامش.\n",
+			wantRTL:   true,
+			wantDepth: `content="2"`,
+			wantTOCH:  "الفهرس",
+		},
+		{
+			name:      "Hebrew auto RTL with depth 1",
+			meta:      "title: ספר\nlanguage: he\n",
+			body:      "## פרק\n\nשלום.\n",
+			wantRTL:   true,
+			wantDepth: `content="1"`,
+			wantTOCH:  "תוכן עניינים",
+		},
+		{
+			name:      "Persian auto RTL",
+			meta:      "title: کتاب\nlanguage: fa\n",
+			body:      "## فصل\n\nسلام.\n",
+			wantRTL:   true,
+			wantDepth: `content="1"`,
+			wantTOCH:  "فهرست مطالب",
+		},
+		{
+			name:      "Explicit LTR overrides Arabic",
+			meta:      "title: Kitab\nlanguage: ar\ndirection: ltr\n",
+			body:      "## One\n\nText.\n",
+			wantRTL:   false,
+			wantDepth: `content="1"`,
+			wantTOCH:  "الفهرس",
+		},
+		{
+			name:      "Explicit RTL overrides English",
+			meta:      "title: Book\nlanguage: en\ndirection: rtl\n",
+			body:      "## One\n\nText.\n",
+			wantRTL:   true,
+			wantDepth: `content="1"`,
+			wantTOCH:  "Contents",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			src := filepath.Join(dir, "src")
+			os.MkdirAll(src, 0o755)
+			os.WriteFile(filepath.Join(src, "book.md"), []byte("---\n"+tc.meta+"---\n\n"+tc.body), 0o644)
+			out := filepath.Join(dir, "out.epub")
+			if _, err := Pack(src, out, Options{}); err != nil {
+				t.Fatal(err)
+			}
+
+			zr, err := zip.OpenReader(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer zr.Close()
+
+			opf := readEntry(t, zr, "OEBPS/content.opf")
+			if strings.Contains(opf, `page-progression-direction="rtl"`) != tc.wantRTL {
+				t.Errorf("OPF RTL mismatch (want %v):\n%s", tc.wantRTL, opf)
+			}
+			if strings.Contains(opf, `name="direction"`) {
+				t.Errorf("direction should not be emitted as <meta name=\"direction\">:\n%s", opf)
+			}
+			if strings.Contains(tc.meta, "a11y:certifiedBy") && !strings.Contains(opf, `<meta property="a11y:certifiedBy">Tester</meta>`) {
+				t.Errorf("a11y: metadata must use property= attribute:\n%s", opf)
+			}
+
+			ch := readEntry(t, zr, "OEBPS/text/ch001.xhtml")
+			if strings.Contains(ch, `dir="rtl"`) != tc.wantRTL {
+				t.Errorf("XHTML dir=\"rtl\" mismatch (want %v):\n%s", tc.wantRTL, ch)
+			}
+			if strings.Contains(tc.body, "[^1]") {
+				noteCh := readEntry(t, zr, "OEBPS/text/ch002.xhtml")
+				if !strings.Contains(noteCh, `role="doc-noteref"`) || !strings.Contains(noteCh, `role="doc-footnote"`) {
+					t.Errorf("missing ARIA footnote roles:\n%s", noteCh)
+				}
+			}
+
+			nav := readEntry(t, zr, "OEBPS/text/toc.xhtml")
+			if !strings.Contains(nav, tc.wantTOCH) || !strings.Contains(nav, `role="doc-toc"`) || !strings.Contains(nav, `epub:type="landmarks"`) || !strings.Contains(nav, `epub:type="bodymatter"`) {
+				t.Errorf("unexpected nav.xhtml:\n%s", nav)
+			}
+
+			ncx := readEntry(t, zr, "OEBPS/toc.ncx")
+			if !strings.Contains(ncx, `name="dtb:depth" `+tc.wantDepth) || !strings.Contains(ncx, `dtb:totalPageCount`) {
+				t.Errorf("unexpected toc.ncx:\n%s", ncx)
+			}
+		})
+	}
+}
+
+func TestPackWindowsBackslashImagePath(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src")
+	os.MkdirAll(filepath.Join(src, "images"), 0o755)
+	os.WriteFile(filepath.Join(src, "images", "fig.jpg"), generateNoiseJPEG(t), 0o644)
+	os.WriteFile(filepath.Join(src, "book.md"), []byte("---\ntitle: Win\n---\n\n## One\n\n![Fig](images\\fig.jpg)\n"), 0o644)
+	out := filepath.Join(dir, "out.epub")
+	report, err := Pack(src, out, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Images != 1 {
+		t.Errorf("expected 1 image, got %d", report.Images)
+	}
+}
+
+func TestPackErrorsAndWarnings(t *testing.T) {
+	t.Run("bad output ext", func(t *testing.T) {
+		if _, err := Pack(t.TempDir(), filepath.Join(t.TempDir(), "out.zip"), Options{}); err == nil {
+			t.Error("expected error for non-.epub output")
+		}
+	})
+	t.Run("missing book.md", func(t *testing.T) {
+		if _, err := Pack(t.TempDir(), filepath.Join(t.TempDir(), "out.epub"), Options{}); err == nil {
+			t.Error("expected error for missing book.md")
+		}
+	})
+	t.Run("missing title", func(t *testing.T) {
+		src := t.TempDir()
+		os.WriteFile(filepath.Join(src, "book.md"), []byte("---\nlanguage: en\n---\n\n## One\n"), 0o644)
+		if _, err := Pack(src, filepath.Join(t.TempDir(), "out.epub"), Options{}); err == nil {
+			t.Error("expected error for missing title")
+		}
+	})
+	t.Run("empty content", func(t *testing.T) {
+		src := t.TempDir()
+		os.WriteFile(filepath.Join(src, "book.md"), []byte("---\ntitle: Empty\n---\n"), 0o644)
+		if _, err := Pack(src, filepath.Join(t.TempDir(), "out.epub"), Options{}); err == nil {
+			t.Error("expected error for empty content")
+		}
+	})
+	t.Run("missing image", func(t *testing.T) {
+		src := t.TempDir()
+		os.WriteFile(filepath.Join(src, "book.md"), []byte("---\ntitle: Img\n---\n\n![x](images/missing.jpg)\n"), 0o644)
+		if _, err := Pack(src, filepath.Join(t.TempDir(), "out.epub"), Options{}); err == nil {
+			t.Error("expected error for missing image")
+		}
+	})
+	t.Run("unsupported image format", func(t *testing.T) {
+		src := t.TempDir()
+		os.MkdirAll(filepath.Join(src, "images"), 0o755)
+		os.WriteFile(filepath.Join(src, "images", "pic.bmp"), []byte("bmp"), 0o644)
+		os.WriteFile(filepath.Join(src, "book.md"), []byte("---\ntitle: Img\n---\n\n![x](images/pic.bmp)\n"), 0o644)
+		if _, err := Pack(src, filepath.Join(t.TempDir(), "out.epub"), Options{}); err == nil {
+			t.Error("expected error for unsupported image extension")
+		}
+	})
+	t.Run("invalid font filename", func(t *testing.T) {
+		src := t.TempDir()
+		os.MkdirAll(filepath.Join(src, "fonts"), 0o755)
+		os.WriteFile(filepath.Join(src, "fonts", "Bad Name.ttf"), []byte("font"), 0o644)
+		os.WriteFile(filepath.Join(src, "book.md"), []byte("---\ntitle: Font\n---\n\n## One\n\nHi.\n"), 0o644)
+		if _, err := Pack(src, filepath.Join(t.TempDir(), "out.epub"), Options{}); err == nil {
+			t.Error("expected error for font filename with spaces")
+		}
+	})
+	t.Run("warnings for footnotes and unknown wrap", func(t *testing.T) {
+		doc := markdown.ParseMD("## One\n\nRef[^missing].\n\n::: weird\n\nText.\n\n:::\n\n[^unused]: Never used.\n")
+		p := newPacker(doc)
+		p.chapters()
+		joined := strings.Join(p.doc.Warn, "\n")
+		for _, want := range []string{"undefined footnote: [^missing]", "unused footnote skipped: [^unused]", "unknown block type ::: weird"} {
+			if !strings.Contains(joined, want) {
+				t.Errorf("missing warning %q in:\n%s", want, joined)
+			}
+		}
+	})
+}
+
+func TestPackFromZipArchive(t *testing.T) {
+	dir := t.TempDir()
+	zipPath := filepath.Join(dir, "input.zip")
+	f, err := os.Create(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	w, _ := zw.Create("book.md")
+	io.WriteString(w, "---\ntitle: From Zip\nlanguage: en\n---\n\n## One\n\nHello zip.\n")
+	zw.Close()
+	f.Close()
+
+	out := filepath.Join(dir, "out.epub")
+	report, err := Pack(zipPath, out, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Chapters != 1 {
+		t.Errorf("expected 1 chapter, got %d", report.Chapters)
+	}
+}

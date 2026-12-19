@@ -125,7 +125,7 @@ func fontVariant(filename string) (weight, style string, rank int) {
 }
 
 // fontCSS picks the primary body font family, selects one font file per weight/style slot, and returns @font-face CSS.
-func (p *Packer) fontCSS(fontFiles []string) (css string, used []string) {
+func (p *packer) fontCSS(fontFiles []string) (css string, used []string) {
 	if len(fontFiles) == 0 {
 		return "", nil
 	}

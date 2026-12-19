@@ -5,6 +5,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -76,9 +78,9 @@ func TestOpenBookNCXAndFontObfuscation(t *testing.T) {
   <item id="f1" href="fonts/Book%20Regular.otf" media-type="font/otf"/>
 </manifest>
 <spine toc="ncx"><itemref idref="c1"/></spine></package>`,
-		"OEBPS/toc.ncx": `<ncx><navMap><navPoint id="n1"><navLabel><text>First</text></navLabel><content src="ch1.xhtml#top"/></navPoint></navMap></ncx>`,
-		"OEBPS/ch1.xhtml": `<html><body><p>Hi</p></body></html>`,
-		"OEBPS/img/cover.jpg": "jpg",
+		"OEBPS/toc.ncx":                `<ncx><navMap><navPoint id="n1"><navLabel><text>First</text></navLabel><content src="ch1.xhtml#top"/></navPoint></navMap></ncx>`,
+		"OEBPS/ch1.xhtml":              `<html><body><p>Hi</p></body></html>`,
+		"OEBPS/img/cover.jpg":          "jpg",
 		"OEBPS/fonts/Book Regular.otf": "font",
 	})
 
@@ -99,6 +101,176 @@ func TestOpenBookNCXAndFontObfuscation(t *testing.T) {
 	}
 }
 
+func TestDRMRejected(t *testing.T) {
+	inPath := filepath.Join(t.TempDir(), "drm.epub")
+	writeZip(t, inPath, map[string]string{
+		"META-INF/container.xml":  `<container><rootfiles><rootfile full-path="O/b.opf"/></rootfiles></container>`,
+		"META-INF/encryption.xml": `<encryption><EncryptedData><EncryptionMethod Algorithm="http://www.w3.org/2001/04/xmlenc#aes128-cbc"/></EncryptedData></encryption>`,
+		"O/b.opf":                 `<package><metadata><title>Locked</title><language>en</language></metadata><manifest><item id="a" href="a.html" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="a"/></spine></package>`,
+		"O/a.html":                `<html><body><p>Secret</p></body></html>`,
+	})
+	if _, err := OpenBook(inPath); err == nil {
+		t.Error("DRM-protected EPUB should be rejected")
+	}
+}
+
+func TestAdobeFontObfuscationAllowed(t *testing.T) {
+	inPath := filepath.Join(t.TempDir(), "adobe.epub")
+	writeZip(t, inPath, map[string]string{
+		"META-INF/container.xml": `<container><rootfiles><rootfile full-path="O/b.opf"/></rootfiles></container>`,
+		"META-INF/encryption.xml": `<encryption><EncryptedData>
+<EncryptionMethod Algorithm="http://ns.adobe.com/pdf/enc#RC"/>
+<CipherData><CipherReference URI="O/fonts/Ad.otf"/></CipherData>
+</EncryptedData></encryption>`,
+		"O/b.opf": `<package><metadata><title>Adobe</title><language>en</language></metadata>
+<manifest><item id="a" href="a.html" media-type="application/xhtml+xml"/><item id="f" href="fonts/Ad.otf" media-type="font/otf"/></manifest>
+<spine><itemref idref="a"/></spine></package>`,
+		"O/a.html":       `<html><body><p>Text</p></body></html>`,
+		"O/fonts/Ad.otf": "obfuscated",
+	})
+	book, err := OpenBook(inPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer book.Close()
+	if !book.Scrambled["O/fonts/Ad.otf"] {
+		t.Errorf("expected Adobe-obfuscated font in Scrambled: %v", book.Scrambled)
+	}
+}
+
+func TestExpandSelfClosingXHTML(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"non-void self close", `<title/><a id="x"/>`, `<title></title><a id="x"></a>`},
+		{"void tags untouched", `<br/><img src="a.jpg"/><hr/><source src="x"/>`, `<br/><img src="a.jpg"/><hr/><source src="x"/>`},
+		{"quoted slash-gt ignored", `<a title="foo/>" href="bar">hi</a>`, `<a title="foo/>" href="bar">hi</a>`},
+		{"single-quoted slash-gt ignored", `<a data-x='1/>2'/>`, `<a data-x='1/>2'></a>`},
+		{"comment untouched", `<!-- <a/> --><p/>`, `<!-- <a/> --><p></p>`},
+		{"cdata untouched", `<![CDATA[<a/>]]><div/>`, `<![CDATA[<a/>]]><div></div>`},
+		{"namespaced tag", `<svg:path d="M0 0"/>`, `<svg:path d="M0 0"></svg:path>`},
+	}
+	for _, tc := range cases {
+		got := string(expandSelfClosingXHTML([]byte(tc.in)))
+		if got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestWindowsBackslashPathsAndURLContainer(t *testing.T) {
+	inPath := filepath.Join(t.TempDir(), "win.epub")
+	writeZip(t, inPath, map[string]string{
+		"META-INF/container.xml": `<container><rootfiles><rootfile full-path=" My%20OPF\content.opf "/></rootfiles></container>`,
+		"My OPF\\content.opf": `<package><metadata><dc:title>Win</dc:title></metadata>
+<manifest><item id="c1" href="text\ch1.xhtml" media-type="application/xhtml+xml"/></manifest>
+<spine><itemref idref="c1"/></spine></package>`,
+		"My OPF\\text\\ch1.xhtml": `<html><body><p>Hello Windows</p></body></html>`,
+	})
+	book, err := OpenBook(inPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer book.Close()
+
+	if !slices.Equal(book.Spine, []string{"My OPF/text/ch1.xhtml"}) {
+		t.Errorf("Spine = %v", book.Spine)
+	}
+	data, err := book.Read(book.Spine[0])
+	if err != nil || !strings.Contains(string(data), "Hello Windows") {
+		t.Errorf("Read spine failed: %q, %v", data, err)
+	}
+}
+
+func TestRTLDetectionFromOPFAndPackage(t *testing.T) {
+	// Case 1: spine page-progression-direction="rtl"
+	p1 := filepath.Join(t.TempDir(), "rtl1.epub")
+	writeZip(t, p1, map[string]string{
+		"META-INF/container.xml": `<container><rootfiles><rootfile full-path="O/c.opf"/></rootfiles></container>`,
+		"O/c.opf":                `<package version="3.0"><metadata><dc:title>كتاب</dc:title><dc:language>ar</dc:language></metadata><manifest><item id="c" href="c.xhtml" media-type="application/xhtml+xml"/></manifest><spine page-progression-direction="rtl"><itemref idref="c"/></spine></package>`,
+		"O/c.xhtml":              `<html><body><p>نص</p></body></html>`,
+	})
+	b1, err := OpenBook(p1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b1.Close()
+	if b1.MetaValue("direction") != "rtl" {
+		t.Errorf("expected direction=rtl from spine PPD, got %q", b1.MetaValue("direction"))
+	}
+
+	// Case 2: package dir="rtl"
+	p2 := filepath.Join(t.TempDir(), "rtl2.epub")
+	writeZip(t, p2, map[string]string{
+		"META-INF/container.xml": `<container><rootfiles><rootfile full-path="O/c.opf"/></rootfiles></container>`,
+		"O/c.opf":                `<package version="3.0" dir="rtl"><metadata><dc:title>ספר</dc:title><dc:language>he</dc:language></metadata><manifest><item id="c" href="c.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c"/></spine></package>`,
+		"O/c.xhtml":              `<html><body><p>טקסט</p></body></html>`,
+	})
+	b2, err := OpenBook(p2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b2.Close()
+	if b2.MetaValue("direction") != "rtl" {
+		t.Errorf("expected direction=rtl from package dir, got %q", b2.MetaValue("direction"))
+	}
+}
+
+func TestNCXFallbackViaSpineTOCAttrAndMetadata(t *testing.T) {
+	inPath := filepath.Join(t.TempDir(), "ncx.epub")
+	writeZip(t, inPath, map[string]string{
+		"META-INF/container.xml": `<container><rootfiles><rootfile full-path="O/c.opf"/></rootfiles></container>`,
+		"O/c.opf": `<package version="3.0" unique-identifier="uid">
+<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <dc:title id="t1">Main</dc:title>
+  <dc:title id="t2">Sub</dc:title>
+  <meta refines="#t2" property="title-type">subtitle</meta>
+  <dc:creator>Author One</dc:creator>
+  <dc:creator>Author Two</dc:creator>
+  <dc:language>en</dc:language>
+  <dc:language>fr</dc:language>
+  <dc:identifier id="uid">urn:uuid:1234</dc:identifier>
+  <dc:identifier>978-0-00-000000-0</dc:identifier>
+  <dc:description>&lt;p&gt;Para 1.&lt;/p&gt;&lt;p&gt;Para 2.&lt;br/&gt;Line 2.&lt;/p&gt;</dc:description>
+  <meta property="schema:accessMode">textual</meta>
+  <meta property="a11y:certifiedBy">Example</meta>
+  <meta property="belongs-to-collection" id="col">Saga</meta>
+  <meta refines="#col" property="collection-type">series</meta>
+  <meta refines="#col" property="group-position">3</meta>
+</metadata>
+<manifest>
+  <item id="ncx" href="toc.ncx" media-type="application/xml"/>
+  <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+</manifest>
+<spine toc="ncx"><itemref idref="c1"/></spine></package>`,
+		"O/toc.ncx":   `<ncx><navMap><navPoint id="n1"><navLabel><text>Fallback Label</text></navLabel><content src="ch1.xhtml"/></navPoint></navMap></ncx>`,
+		"O/ch1.xhtml": `<html><body><p>Body</p></body></html>`,
+	})
+	book, err := OpenBook(inPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer book.Close()
+
+	if book.TOC["O/ch1.xhtml"] != "Fallback Label" {
+		t.Errorf("NCX fallback failed: %v", book.TOC)
+	}
+	if book.MetaValue("subtitle") != "Sub" || book.MetaValue("series") != "Saga" || book.MetaValue("series_index") != "3" {
+		t.Errorf("unexpected meta: %+v", book.Meta)
+	}
+	if book.MetaValue("a11y:certifiedBy") != "Example" || book.MetaValue("schema:accessMode") != "textual" {
+		t.Errorf("accessibility meta missing: %+v", book.Meta)
+	}
+	if !slices.Equal(book.Meta["language"], []string{"en", "fr"}) {
+		t.Errorf("languages = %v", book.Meta["language"])
+	}
+	if want := "Para 1.\n\nPara 2.\nLine 2."; book.MetaValue("description") != want {
+		t.Errorf("description = %q, want %q", book.MetaValue("description"), want)
+	}
+}
+
 func TestResolveAndUniqueName(t *testing.T) {
 	file, frag := Resolve("OEBPS/text/ch1.xhtml", "../images/my%20pic.jpg#fig1")
 	if file != "OEBPS/images/my pic.jpg" || frag != "fig1" {
@@ -108,11 +280,21 @@ func TestResolveAndUniqueName(t *testing.T) {
 	if file != "OEBPS/text/ch1.xhtml" || frag != "fn1" {
 		t.Errorf("same-file Resolve = (%q, %q)", file, frag)
 	}
+	file, frag = Resolve(`OEBPS\text\ch1.xhtml`, `..\images\x.jpg#p1`)
+	if file != "OEBPS/images/x.jpg" || frag != "p1" {
+		t.Errorf("backslash Resolve = (%q, %q)", file, frag)
+	}
 
 	used := map[string]bool{}
 	a := UniqueName(used, "Cover Pic!", ".jpg")
 	b := UniqueName(used, "cover_pic_", ".jpg")
 	if a != "Cover_Pic_.jpg" || b != "cover_pic_-2.jpg" {
 		t.Errorf("UniqueName = %q, %q", a, b)
+	}
+	if SafeName("") != "file" {
+		t.Errorf("SafeName empty fallback failed: %q", SafeName(""))
+	}
+	if SafeName("!!!") != "___" {
+		t.Errorf("SafeName(!!!) = %q, want ___", SafeName("!!!"))
 	}
 }

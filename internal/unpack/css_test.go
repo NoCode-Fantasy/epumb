@@ -3,8 +3,8 @@ package unpack
 import "testing"
 
 func TestInsetMarginShorthand(t *testing.T) {
-	sheet := NewSheet()
-	sheet.Add(`
+	s := newSheet()
+	s.add(`
 		.one   { margin: 2em }
 		.two   { margin: 0 2em }
 		.three { margin: 0 2em 1em }
@@ -14,7 +14,7 @@ func TestInsetMarginShorthand(t *testing.T) {
 
 	cases := map[string]bool{"one": true, "two": true, "three": true, "four": true, "left": false, "none": false}
 	for class, want := range cases {
-		if got := sheet.Compute(Style{Size: 1}, "p", []string{class}, "").Inset; got != want {
+		if got := s.compute(style{size: 1}, "p", []string{class}, "").inset; got != want {
 			t.Errorf(".%s: inset = %v, want %v", class, got, want)
 		}
 	}
@@ -33,40 +33,58 @@ func TestParseLengthUnitsAndKeywords(t *testing.T) {
 }
 
 func TestDescendantAndChildSelectors(t *testing.T) {
-	sheet := NewSheet()
-	sheet.Add(`
+	s := newSheet()
+	s.add(`
 		.epigraph p { font-style: italic; margin: 1em 2em }
 		div.box > p { font-weight: bold }
 	`)
 
-	anc := []Ancestor{{Tag: "body"}, {Tag: "div", Classes: []string{"epigraph"}}}
-	st := sheet.ComputeWithAncestors(Style{Size: 1}, anc, "p", nil, "")
-	if !st.Italic || !st.Inset {
-		t.Errorf(".epigraph p failed: italic=%v inset=%v", st.Italic, st.Inset)
+	anc := []ancestor{{tag: "body"}, {tag: "div", classes: []string{"epigraph"}}}
+	st := s.computeWithAncestors(style{size: 1}, anc, "p", nil, "")
+	if !st.italic || !st.inset {
+		t.Errorf(".epigraph p failed: italic=%v inset=%v", st.italic, st.inset)
 	}
 
-	direct := []Ancestor{{Tag: "div", Classes: []string{"box"}}}
-	if !sheet.ComputeWithAncestors(Style{Size: 1}, direct, "p", nil, "").Bold {
+	direct := []ancestor{{tag: "div", classes: []string{"box"}}}
+	if !s.computeWithAncestors(style{size: 1}, direct, "p", nil, "").bold {
 		t.Error("div.box > p should match direct child")
 	}
 
-	indirect := []Ancestor{{Tag: "div", Classes: []string{"box"}}, {Tag: "blockquote"}}
-	if sheet.ComputeWithAncestors(Style{Size: 1}, indirect, "p", nil, "").Bold {
+	indirect := []ancestor{{tag: "div", classes: []string{"box"}}, {tag: "blockquote"}}
+	if s.computeWithAncestors(style{size: 1}, indirect, "p", nil, "").bold {
 		t.Error("div.box > p must not match non-direct grandchild")
 	}
 }
 
 func TestImportantFlagIsIgnoredNotBreaking(t *testing.T) {
-	sheet := NewSheet()
-	sheet.Add(`.h { display: none !important } .b { font-weight: 700 ! important } .i { font-style: italic!important }`)
+	s := newSheet()
+	s.add(`.h { display: none !important } .b { font-weight: 700 ! important } .i { font-style: italic!important }`)
 
-	if !sheet.Compute(Style{Size: 1}, "p", []string{"h"}, "").Hidden {
+	if !s.compute(style{size: 1}, "p", []string{"h"}, "").hidden {
 		t.Error("display: none !important should hide the element")
 	}
-	if !sheet.Compute(Style{Size: 1}, "p", []string{"b"}, "").Bold {
+	if !s.compute(style{size: 1}, "p", []string{"b"}, "").bold {
 		t.Error("font-weight: 700 !important should be bold")
 	}
-	if !sheet.Compute(Style{Size: 1}, "p", []string{"i"}, "").Italic {
+	if !s.compute(style{size: 1}, "p", []string{"i"}, "").italic {
 		t.Error("font-style: italic!important should be italic")
+	}
+}
+
+func TestTextDecorationResetAndLine(t *testing.T) {
+	s := newSheet()
+	s.add(`
+		.plain { text-decoration: none }
+		.ul    { text-decoration-line: underline }
+	`)
+	parentUL := style{size: 1, underline: true}
+	if s.compute(parentUL, "span", []string{"plain"}, "").underline {
+		t.Error("text-decoration: none should reset inherited underline")
+	}
+	if !s.compute(style{size: 1}, "span", []string{"ul"}, "").underline {
+		t.Error("text-decoration-line: underline should enable underline")
+	}
+	if s.compute(style{size: 1}, "a", []string{"ul"}, "").underline {
+		t.Error("<a> underline should not be converted to <u>")
 	}
 }

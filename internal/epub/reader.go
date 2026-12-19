@@ -1,17 +1,15 @@
 // reader.go: Reads the EPUB container (metadata, OPF manifest, spine, EPUB 3 nav / NCX TOC)
-// along with shared EPUB MIME types, filename sanitization, and zip compression helpers.
+// along with shared EPUB MIME types and filename sanitization helpers.
 package epub
 
 import (
 	"archive/zip"
 	"bytes"
-	"compress/flate"
 	"encoding/xml"
 	"fmt"
 	"io"
 	"net/url"
 	"path"
-	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -19,24 +17,119 @@ import (
 	"golang.org/x/net/html"
 )
 
-var (
-	selfCloseRe = regexp.MustCompile(`<([A-Za-z][\w:-]*)((?:\s[^<>]*?)?)\s*/>`)
-	voidTags    = map[string]bool{
-		"br": true, "img": true, "hr": true, "meta": true,
-		"link": true, "input": true, "col": true, "wbr": true,
+var voidTags = map[string]bool{
+	"area": true, "base": true, "br": true, "col": true, "embed": true,
+	"hr": true, "img": true, "input": true, "link": true, "meta": true,
+	"param": true, "source": true, "track": true, "wbr": true,
+}
+
+func isNameStart(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+}
+
+func isNameChar(b byte) bool {
+	return isNameStart(b) || (b >= '0' && b <= '9') || b == '_' || b == ':' || b == '-'
+}
+
+// expandSelfClosingXHTML expands self-closing non-void XHTML tags (e.g. <title/>, <a id="x"/>)
+// before lenient HTML5 parsing, while ignoring "/>" inside comments, CDATA, and quoted attributes.
+func expandSelfClosingXHTML(data []byte) []byte {
+	var out bytes.Buffer
+	out.Grow(len(data))
+
+	for i := 0; i < len(data); {
+		if data[i] != '<' {
+			out.WriteByte(data[i])
+			i++
+			continue
+		}
+
+		// Copy comments verbatim.
+		if bytes.HasPrefix(data[i:], []byte("<!--")) {
+			end := bytes.Index(data[i+4:], []byte("-->"))
+			if end < 0 {
+				out.Write(data[i:])
+				break
+			}
+			stop := i + 4 + end + 3
+			out.Write(data[i:stop])
+			i = stop
+			continue
+		}
+
+		// Copy CDATA sections verbatim.
+		if bytes.HasPrefix(data[i:], []byte("<![CDATA[")) {
+			end := bytes.Index(data[i+9:], []byte("]]>"))
+			if end < 0 {
+				out.Write(data[i:])
+				break
+			}
+			stop := i + 9 + end + 3
+			out.Write(data[i:stop])
+			i = stop
+			continue
+		}
+
+		// Copy closing tags, declarations, and processing instructions verbatim.
+		if i+1 >= len(data) || !isNameStart(data[i+1]) {
+			out.WriteByte(data[i])
+			i++
+			continue
+		}
+
+		nameEnd := i + 1
+		for nameEnd < len(data) && isNameChar(data[nameEnd]) {
+			nameEnd++
+		}
+		tagName := data[i+1 : nameEnd]
+
+		j := nameEnd
+		var quote byte
+		for j < len(data) {
+			ch := data[j]
+			if quote != 0 {
+				if ch == quote {
+					quote = 0
+				}
+				j++
+				continue
+			}
+			if ch == '"' || ch == '\'' {
+				quote = ch
+				j++
+				continue
+			}
+			if ch == '>' {
+				break
+			}
+			j++
+		}
+		if j >= len(data) {
+			out.Write(data[i:])
+			break
+		}
+
+		// Check if the tag ends with "/>" outside quotes.
+		attrsEnd := j - 1
+		if attrsEnd >= nameEnd && data[attrsEnd] == '/' && !voidTags[strings.ToLower(string(tagName))] {
+			attrs := bytes.TrimRight(data[nameEnd:attrsEnd], " \t\r\n")
+			out.WriteByte('<')
+			out.Write(tagName)
+			out.Write(attrs)
+			out.WriteString("></")
+			out.Write(tagName)
+			out.WriteByte('>')
+		} else {
+			out.Write(data[i : j+1])
+		}
+		i = j + 1
 	}
-)
+	return out.Bytes()
+}
 
 // ParseXHTML expands self-closing non-void XHTML tags (e.g. <title/>, <a id="x"/>) before lenient HTML5 parsing.
 func ParseXHTML(data []byte) (*html.Node, error) {
-	expanded := selfCloseRe.ReplaceAllFunc(data, func(match []byte) []byte {
-		g := selfCloseRe.FindSubmatch(match)
-		if voidTags[strings.ToLower(string(g[1]))] {
-			return match
-		}
-		return fmt.Appendf(nil, "<%s%s></%s>", g[1], g[2], g[1])
-	})
-	return html.Parse(bytes.NewReader(expanded))
+	return html.Parse(bytes.NewReader(expandSelfClosingXHTML(data)))
 }
 
 const maxFileSize = 64 << 20 // 64 MB safety cap per archived entry
@@ -83,30 +176,6 @@ func UniqueName(used map[string]bool, stem, ext string) string {
 	}
 	used[strings.ToLower(name)] = true
 	return name
-}
-
-type byteCounter int
-
-func (c *byteCounter) Write(p []byte) (int, error) {
-	*c += byteCounter(len(p))
-	return len(p), nil
-}
-
-// BestMethod selects zip.Deflate if it saves at least 2% over raw size, otherwise zip.Store.
-// EPUB only allows Store and Deflate compression methods.
-func BestMethod(data []byte) uint16 {
-	var compressed byteCounter
-	writer, err := flate.NewWriter(&compressed, flate.BestCompression)
-	if err != nil {
-		return zip.Store
-	}
-	if _, err := writer.Write(data); err != nil || writer.Close() != nil {
-		return zip.Store
-	}
-	if int(compressed) < len(data)*98/100 {
-		return zip.Deflate
-	}
-	return zip.Store
 }
 
 // Book holds the parsed metadata and file references of an opened EPUB archive.
@@ -170,14 +239,15 @@ func (b *Book) decodeXML(name string, targetStruct any) error {
 
 // Resolve converts a relative href (relative to baseFile) into an archive path and fragment.
 func Resolve(baseFile, href string) (filePath, fragment string) {
+	href = strings.ReplaceAll(href, "\\", "/")
 	href, fragment, _ = strings.Cut(href, "#")
 	if unescaped, err := url.PathUnescape(href); err == nil {
 		href = unescaped
 	}
 	if href == "" {
-		return baseFile, fragment
+		return path.Clean(strings.ReplaceAll(baseFile, "\\", "/")), fragment
 	}
-	return path.Join(path.Dir(baseFile), href), fragment
+	return path.Join(path.Dir(strings.ReplaceAll(baseFile, "\\", "/")), href), fragment
 }
 
 // OpenBook opens an EPUB file, validates that it is not DRM-locked, and reads OPF/TOC data.
@@ -195,7 +265,11 @@ func OpenBook(filePath string) (*Book, error) {
 		closer:    zipReader,
 	}
 	for _, file := range zipReader.File {
-		book.Files[file.Name] = file
+		cleanName := path.Clean(strings.ReplaceAll(file.Name, "\\", "/"))
+		book.Files[cleanName] = file
+		if cleanName != file.Name {
+			book.Files[file.Name] = file
+		}
 	}
 
 	opfPath, err := book.readContainer()
@@ -238,7 +312,11 @@ func (b *Book) readContainer() (string, error) {
 	if len(container.Root) == 0 {
 		return "", fmt.Errorf("could not read container.xml: no rootfile found")
 	}
-	return container.Root[0].Path, nil
+	raw := strings.TrimSpace(container.Root[0].Path)
+	if unescaped, err := url.PathUnescape(raw); err == nil {
+		raw = unescaped
+	}
+	return path.Clean(strings.ReplaceAll(raw, "\\", "/")), nil
 }
 
 // checkEncryption inspects META-INF/encryption.xml.
@@ -276,7 +354,7 @@ func (b *Book) checkEncryption() error {
 		if err != nil {
 			uri = entry.Ref.URI
 		}
-		b.Scrambled[uri] = true
+		b.Scrambled[path.Clean(strings.ReplaceAll(uri, "\\", "/"))] = true
 	}
 
 	return nil
@@ -286,6 +364,7 @@ func (b *Book) checkEncryption() error {
 func (b *Book) readOPF(opfPath string) (navPath, ncxPath string, err error) {
 	var opf struct {
 		UniqueID string      `xml:"unique-identifier,attr"`
+		Dir      string      `xml:"dir,attr"`
 		Meta     opfMetadata `xml:"metadata"`
 		Items    []struct {
 			ID    string `xml:"id,attr"`
@@ -295,6 +374,7 @@ func (b *Book) readOPF(opfPath string) (navPath, ncxPath string, err error) {
 		} `xml:"manifest>item"`
 		Spine struct {
 			TOC  string `xml:"toc,attr"`
+			PPD  string `xml:"page-progression-direction,attr"`
 			Refs []struct {
 				ID string `xml:"idref,attr"`
 			} `xml:"itemref"`
@@ -305,6 +385,14 @@ func (b *Book) readOPF(opfPath string) (navPath, ncxPath string, err error) {
 	}
 
 	coverItemID := b.extractMetadata(opf.Meta, opf.UniqueID)
+
+	dir := strings.ToLower(strings.TrimSpace(opf.Spine.PPD))
+	if dir == "" {
+		dir = strings.ToLower(strings.TrimSpace(opf.Dir))
+	}
+	if dir == "rtl" {
+		b.Meta["direction"] = []string{"rtl"}
+	}
 
 	hrefByID := make(map[string]string, len(opf.Items))
 
@@ -328,6 +416,10 @@ func (b *Book) readOPF(opfPath string) (navPath, ncxPath string, err error) {
 		if item.Type == "application/x-dtbncx+xml" {
 			ncxPath = itemPath
 		}
+	}
+
+	if ncxPath == "" && opf.Spine.TOC != "" {
+		ncxPath = hrefByID[opf.Spine.TOC]
 	}
 
 	// Build reading order from spine, skipping the EPUB 3 HTML nav document.
@@ -359,9 +451,12 @@ func (b *Book) readNav(navPath string) {
 				firstNav = n
 			}
 			for _, a := range n.Attr {
-				if (a.Key == "epub:type" || a.Key == "type") && slices.Contains(strings.Fields(a.Val), "toc") {
-					tocNav = n
-					return
+				key := strings.ToLower(a.Key)
+				if key == "type" || strings.HasSuffix(key, ":type") {
+					if slices.Contains(strings.Fields(strings.ToLower(a.Val)), "toc") {
+						tocNav = n
+						return
+					}
 				}
 			}
 		}

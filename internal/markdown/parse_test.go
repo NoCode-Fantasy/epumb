@@ -6,6 +6,194 @@ import (
 	"testing"
 )
 
+const sampleMarkdown = `## One[^1]
+
+Text and _italic_ **_bold italic_** word, 5 \* 3 and a\_b.\
+\- after a line break is not a list
+
+::: epigraph
+
+Quote.
+
+:::
+
+\- dashed dialogue
+
+- item
+- two
+
+1. first
+2. second
+
+| a | b |
+
+` + "```\nfunc main() {\n\tprintln(\"hi\")\n}\n```" + `
+
+* * *
+
+---
+
+### Subheading with _italic_, **bold**, ` + "`code`" + `, and <sup>2</sup>
+
+End<sup>2</sup><sub>3</sub><u>u</u>.
+
+`
+
+func TestMarkdownRoundTrip(t *testing.T) {
+	doc := ParseMD(sampleMarkdown)
+	if len(doc.Warn) != 0 {
+		t.Fatal(doc.Warn)
+	}
+
+	var firstOut, secondOut strings.Builder
+	WriteBlocks(&firstOut, doc.Blocks)
+	reparsed := ParseMD(firstOut.String())
+	if len(reparsed.Warn) != 0 {
+		t.Fatalf("warnings on reparse: %v\n%s", reparsed.Warn, firstOut.String())
+	}
+	WriteBlocks(&secondOut, reparsed.Blocks)
+
+	if firstOut.String() != secondOut.String() {
+		t.Errorf("round-trip unstable:\n%s\n---\n%s", firstOut.String(), secondOut.String())
+	}
+
+	expectedSnippets := []string{
+		"## One[^1]",
+		"### Subheading with _italic_, **bold**, `code`, and <sup>2</sup>",
+		"a\\_b.\\\n\\- after",
+		"\\- dashed",
+		"::: epigraph",
+		"- item\n- two\n",
+		"1. first\n2. second\n",
+		"End<sup>2</sup><sub>3</sub><u>u</u>.",
+	}
+	for _, want := range expectedSnippets {
+		if !strings.Contains(firstOut.String(), want) {
+			t.Errorf("missing %q in:\n%s", want, firstOut.String())
+		}
+	}
+}
+
+func TestParseWarnings(t *testing.T) {
+	doc := ParseMD("_unclosed\n\n::: quote\n\nx\n")
+	if len(doc.Warn) != 2 {
+		t.Errorf("expected 2 warnings, got: %v", doc.Warn)
+	}
+	doc2 := ParseMD(":::\n\n```\nunclosed\n")
+	if len(doc2.Warn) != 2 {
+		t.Errorf("expected 2 warnings (stray ::: and unclosed code), got: %v", doc2.Warn)
+	}
+	doc3 := ParseMD("`unclosed code\n")
+	if len(doc3.Warn) != 1 {
+		t.Errorf("expected 1 warning for unclosed backtick, got: %v", doc3.Warn)
+	}
+}
+
+func TestMultilineInlineCodeNeverCorrupted(t *testing.T) {
+	// Bug #2 regression: inline <code> containing newlines (before - item, # heading, 1. item, ---)
+	// must collapse line breaks cleanly and never receive stray backslashes.
+	for _, raw := range []string{
+		"foo\n- bar",
+		"foo\n# bar",
+		"foo\n1. bar",
+		"foo\r\n---\r\nbar",
+		"foo\n\nbar",
+	} {
+		runs := Normalize([]Run{
+			{Kind: RunText, Text: "see "},
+			{Kind: RunCode, Text: raw},
+			{Kind: RunText, Text: " here"},
+		})
+		md := InlineMD(runs)
+		if strings.Contains(md, `\`) {
+			t.Errorf("InlineMD(%q) introduced stray backslash: %q", raw, md)
+		}
+		if strings.Contains(md, "\n") {
+			t.Errorf("InlineMD(%q) retained newline inside inline code: %q", raw, md)
+		}
+		doc := ParseMD(md + "\n")
+		if len(doc.Warn) != 0 || len(doc.Blocks) != 1 {
+			t.Fatalf("reparse(%q) failed: warn=%v blocks=%+v", md, doc.Warn, doc.Blocks)
+		}
+		if !slices.Equal(doc.Blocks[0].Runs, runs) {
+			t.Errorf("round-trip mismatch for %q:\ngot  %+v\nwant %+v", raw, doc.Blocks[0].Runs, runs)
+		}
+	}
+}
+
+func TestHeadingInlineFormattingRoundTrip(t *testing.T) {
+	// Bug #4 regression: bold, italic, underline, sup, sub, inline code, notes, and line breaks in headings.
+	blocks := []Block{{
+		Kind:  KindHeading,
+		Level: 2,
+		Runs: Normalize([]Run{
+			{Kind: RunText, Text: "The "},
+			{Kind: RunText, Style: StyleItalic, Text: "Odyssey"},
+			{Kind: RunText, Text: " and "},
+			{Kind: RunText, Style: StyleBold, Text: "Iliad"},
+			{Kind: RunBreak},
+			{Kind: RunText, Style: StyleUnderline, Text: "Part"},
+			{Kind: RunText, Text: " "},
+			{Kind: RunCode, Text: "main()"},
+			{Kind: RunText, Style: StyleSup, Text: "2"},
+			{Kind: RunNote, Note: "1"},
+		}),
+	}}
+
+	var out strings.Builder
+	WriteBlocks(&out, blocks)
+	got := out.String()
+	want := "## The _Odyssey_ and **Iliad** <u>Part</u> `main()`<sup>2</sup>[^1]\n\n"
+	if got != want {
+		t.Errorf("heading markdown = %q, want %q", got, want)
+	}
+
+	reparsed := ParseMD(got)
+	if len(reparsed.Warn) != 0 || len(reparsed.Blocks) != 1 {
+		t.Fatalf("reparse failed: warn=%v blocks=%+v", reparsed.Warn, reparsed.Blocks)
+	}
+	var out2 strings.Builder
+	WriteBlocks(&out2, reparsed.Blocks)
+	if out2.String() != got {
+		t.Errorf("heading round-trip unstable:\n%q\nvs\n%q", out2.String(), got)
+	}
+}
+
+func TestParagraphStartingWithTripleBacktickCodeSpan(t *testing.T) {
+	// Hidden bug regression: a paragraph starting with ```a `` b``` must NOT be misparsed as a fenced code block.
+	src := "```a `` b``` is inline code.\n"
+	doc := ParseMD(src)
+	if len(doc.Warn) != 0 || len(doc.Blocks) != 1 {
+		t.Fatalf("unexpected parse: warn=%v blocks=%+v", doc.Warn, doc.Blocks)
+	}
+	if doc.Blocks[0].Kind != KindParagraph {
+		t.Fatalf("expected paragraph, got %q: %+v", doc.Blocks[0].Kind, doc.Blocks[0])
+	}
+	wantRuns := []Run{
+		{Kind: RunCode, Text: "a `` b"},
+		{Kind: RunText, Text: " is inline code."},
+	}
+	if !slices.Equal(doc.Blocks[0].Runs, wantRuns) {
+		t.Errorf("runs = %+v, want %+v", doc.Blocks[0].Runs, wantRuns)
+	}
+
+	// Verify after a hard break as well: guardBlockStart must NOT prepend \ to ```.
+	withBreak := Normalize([]Run{
+		{Kind: RunText, Text: "line1"},
+		{Kind: RunBreak},
+		{Kind: RunCode, Text: "a `` b"},
+		{Kind: RunText, Text: " after"},
+	})
+	md := InlineMD(withBreak)
+	if strings.Contains(md, "\\```") {
+		t.Errorf("guardBlockStart must not escape inline code span: %q", md)
+	}
+	reparsed := ParseMD(md + "\n")
+	if len(reparsed.Warn) != 0 || len(reparsed.Blocks) != 1 || !slices.Equal(reparsed.Blocks[0].Runs, withBreak) {
+		t.Errorf("round-trip after break failed:\nmd=%q\ngot=%+v\nwant=%+v", md, reparsed.Blocks, withBreak)
+	}
+}
+
 func TestSeparateTablesDoNotMerge(t *testing.T) {
 	src := "| a | b |\n| --- | --- |\n| 1 | 2 |\n\n| c | d |\n\n::: center\n\n| e | f |\n\n:::\n\n| g | h |\n"
 	doc := ParseMD(src)
@@ -44,9 +232,10 @@ func TestTableCodeSpanWithPipeRoundTrip(t *testing.T) {
 		Kind:   KindTable,
 		Header: true,
 		Rows: [][][]Run{
-			{{{Text: "Syntax"}}, {{Text: "Meaning"}}},
-			{{{Text: "a | b", Code: true}}, {{Text: "bitwise a | b"}}},
-			{{{Text: "x `|` y", Code: true}}, {{Text: "nested ticks"}}},
+			{{{Kind: RunText, Text: "Syntax"}}, {{Kind: RunText, Text: "Meaning"}}},
+			{{{Kind: RunCode, Text: "a | b"}}, {{Kind: RunText, Text: "bitwise a | b"}}},
+			{{{Kind: RunCode, Text: "x `|` y"}}, {{Kind: RunText, Text: "nested ticks"}}},
+			{{{Kind: RunText, Text: ""}}, {{Kind: RunText, Text: "empty left"}}},
 		},
 	}}
 
@@ -58,15 +247,15 @@ func TestTableCodeSpanWithPipeRoundTrip(t *testing.T) {
 	}
 
 	reparsed := ParseMD(gotMD)
-	if len(reparsed.Warn) != 0 || len(reparsed.Blocks) != 1 || len(reparsed.Blocks[0].Rows) != 3 {
+	if len(reparsed.Warn) != 0 || len(reparsed.Blocks) != 1 || len(reparsed.Blocks[0].Rows) != 4 {
 		t.Fatalf("unexpected reparse: warn=%v blocks=%+v", reparsed.Warn, reparsed.Blocks)
 	}
 	cell := reparsed.Blocks[0].Rows[1][0]
-	if !slices.Equal(cell, []Run{{Text: "a | b", Code: true}}) {
+	if !slices.Equal(cell, []Run{{Kind: RunCode, Text: "a | b"}}) {
 		t.Errorf("code cell corrupted on round-trip: %+v", cell)
 	}
 	nested := reparsed.Blocks[0].Rows[2][0]
-	if !slices.Equal(nested, []Run{{Text: "x `|` y", Code: true}}) {
+	if !slices.Equal(nested, []Run{{Kind: RunCode, Text: "x `|` y"}}) {
 		t.Errorf("nested backtick code cell corrupted: %+v", nested)
 	}
 }
@@ -78,9 +267,9 @@ func TestIntrawordUnderscoresAndInlineItalic(t *testing.T) {
 		t.Fatalf("unexpected warnings: %v", doc.Warn)
 	}
 	want := []Run{
-		{Text: "Use snake_case_var, foo__bar, Türkçe_değişken, and "},
-		{Text: "foo_bar", I: true},
-		{Text: "."},
+		{Kind: RunText, Text: "Use snake_case_var, foo__bar, Türkçe_değişken, and "},
+		{Kind: RunText, Style: StyleItalic, Text: "foo_bar"},
+		{Kind: RunText, Text: "."},
 	}
 	if !slices.Equal(doc.Blocks[0].Runs, want) {
 		t.Errorf("runs = %+v, want %+v", doc.Blocks[0].Runs, want)
@@ -88,12 +277,12 @@ func TestIntrawordUnderscoresAndInlineItalic(t *testing.T) {
 
 	// Intraword italic uses * so it round-trips cleanly alongside intraword _.
 	inRuns := []Run{
-		{Text: "un"},
-		{Text: "believ", I: true},
-		{Text: "able and Kitab"},
-		{Text: "ı", I: true},
-		{Text: " "},
-		{Text: "normal", I: true},
+		{Kind: RunText, Text: "un"},
+		{Kind: RunText, Style: StyleItalic, Text: "believ"},
+		{Kind: RunText, Text: "able and Kitab"},
+		{Kind: RunText, Style: StyleItalic, Text: "ı"},
+		{Kind: RunText, Text: " "},
+		{Kind: RunText, Style: StyleItalic, Text: "normal"},
 	}
 	md := InlineMD(inRuns)
 	if md != "un*believ*able and Kitab*ı* _normal_" {
@@ -108,13 +297,86 @@ func TestIntrawordUnderscoresAndInlineItalic(t *testing.T) {
 	}
 }
 
-func TestNestedBacktickCodeSpan(t *testing.T) {
+func TestNestedBacktickCodeSpanAndCodeBlockFence(t *testing.T) {
 	runs, unbalanced := ParseInline("see ``a ``` b`` end")
 	if unbalanced {
 		t.Fatal("expected balanced multi-backtick code span")
 	}
-	want := []Run{{Text: "see "}, {Text: "a ``` b", Code: true}, {Text: " end"}}
+	want := []Run{{Kind: RunText, Text: "see "}, {Kind: RunCode, Text: "a ``` b"}, {Kind: RunText, Text: " end"}}
 	if !slices.Equal(runs, want) {
 		t.Errorf("runs = %+v, want %+v", runs, want)
 	}
+
+	// Code block containing ``` must use a 4-backtick fence and round-trip verbatim.
+	blocks := []Block{{Kind: KindCode, Code: "before\n```\ninside\n```\nafter"}}
+	var out strings.Builder
+	WriteBlocks(&out, blocks)
+	if !strings.HasPrefix(out.String(), "````\n") {
+		t.Fatalf("expected 4-backtick fence, got:\n%s", out.String())
+	}
+	reparsed := ParseMD(out.String())
+	if len(reparsed.Warn) != 0 || len(reparsed.Blocks) != 1 || reparsed.Blocks[0].Code != blocks[0].Code {
+		t.Errorf("fenced code round-trip failed: warn=%v blocks=%+v", reparsed.Warn, reparsed.Blocks)
+	}
+}
+
+func TestNormalizeMergingAndTrimming(t *testing.T) {
+	in := []Run{
+		{Kind: RunBreak},
+		{Kind: RunText, Text: "   hello   "},
+		{Kind: RunText, Text: "   world "},
+		{Kind: RunBreak},
+		{Kind: RunText, Text: "  next  "},
+		{Kind: RunCode, Text: "a"},
+		{Kind: RunCode, Text: "b"},
+		{Kind: RunImage, Src: ""},
+		{Kind: RunNote, Note: ""},
+		{Kind: RunBreak},
+	}
+	got := Normalize(in)
+	want := []Run{
+		{Kind: RunText, Text: "hello world"},
+		{Kind: RunBreak},
+		{Kind: RunText, Text: "next "},
+		{Kind: RunCode, Text: "ab"},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("Normalize:\ngot  %+v\nwant %+v", got, want)
+	}
+}
+
+func TestAllStyleFlagsCombinationAndEscaping(t *testing.T) {
+	all := StyleItalic | StyleBold | StyleUnderline | StyleSup | StyleSub
+	in := []Run{{Kind: RunText, Style: all, Text: `a*b_c` + "`" + `d\e<f[^1]![g]`}}
+	md := InlineMD(in)
+	parsed, unbalanced := ParseInline(md)
+	if unbalanced {
+		t.Fatalf("unbalanced marker in %q", md)
+	}
+	if !slices.Equal(Normalize(parsed), in) {
+		t.Errorf("style+escape round-trip failed:\nmd=%q\ngot=%+v\nwant=%+v", md, parsed, in)
+	}
+}
+
+func FuzzParseMD(f *testing.F) {
+	f.Add(sampleMarkdown)
+	f.Add("---\n:::\n[^a]: [^a]\n# [^a]\n| _ |\n")
+	f.Add("```a `` b``` _x_ **y** `z\n- q`\n")
+	f.Add("</sub>\n<u></u>\n")
+	f.Add("*0 * *0*")
+	f.Fuzz(func(t *testing.T, s string) {
+		doc := ParseMD(s)
+		var out1, out2 strings.Builder
+		WriteFrontmatter(&out1, doc.Meta)
+		WriteBlocks(&out1, doc.Blocks)
+		doc2 := ParseMD(out1.String())
+		WriteFrontmatter(&out2, doc2.Meta)
+		WriteBlocks(&out2, doc2.Blocks)
+		if out1.String() != out2.String() {
+			// Only assert stability when input had no warnings (valid markdown).
+			if len(doc.Warn) == 0 && len(doc2.Warn) == 0 {
+				t.Errorf("unstable round-trip for %q:\n1: %q\n2: %q", s, out1.String(), out2.String())
+			}
+		}
+	})
 }

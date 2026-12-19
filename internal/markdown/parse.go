@@ -54,28 +54,32 @@ func unescapeAlt(s string) string {
 
 // ParseInline parses inline Markdown formatting into Runs and reports any unclosed markers.
 func ParseInline(src string) (runs []Run, unbalanced bool) {
-	var cur Run
+	var style Style
 	var boldDelim, italicDelim byte
 	var text strings.Builder
 
 	flushText := func() {
 		if text.Len() > 0 {
-			cur.B, cur.I = boldDelim != 0, italicDelim != 0
-			r := cur
-			r.Text = text.String()
-			runs = append(runs, r)
+			s := style
+			if boldDelim != 0 {
+				s |= StyleBold
+			}
+			if italicDelim != 0 {
+				s |= StyleItalic
+			}
+			runs = append(runs, Run{Kind: RunText, Style: s, Text: text.String()})
 			text.Reset()
 		}
 	}
 
 	htmlTags := [...]struct {
 		tag   string
-		flag  *bool
+		flag  Style
 		state bool
 	}{
-		{"<u>", &cur.U, true}, {"</u>", &cur.U, false},
-		{"<sup>", &cur.Sup, true}, {"</sup>", &cur.Sup, false},
-		{"<sub>", &cur.Sub, true}, {"</sub>", &cur.Sub, false},
+		{"<u>", StyleUnderline, true}, {"</u>", StyleUnderline, false},
+		{"<sup>", StyleSup, true}, {"</sup>", StyleSup, false},
+		{"<sub>", StyleSub, true}, {"</sub>", StyleSub, false},
 	}
 
 	for i := 0; i < len(src); {
@@ -90,7 +94,7 @@ func ParseInline(src string) (runs []Run, unbalanced bool) {
 
 		case '\n':
 			flushText()
-			runs = append(runs, Run{Text: "\n"})
+			runs = append(runs, Run{Kind: RunBreak})
 			i++
 			continue
 
@@ -103,7 +107,7 @@ func ParseInline(src string) (runs []Run, unbalanced bool) {
 				if len(code) >= 2 && code[0] == ' ' && code[len(code)-1] == ' ' && strings.TrimSpace(code) != "" {
 					code = code[1 : len(code)-1]
 				}
-				runs = append(runs, Run{Text: code, Code: true})
+				runs = append(runs, Run{Kind: RunCode, Text: code})
 				i += tickLen + end + tickLen
 				continue
 			}
@@ -176,7 +180,7 @@ func ParseInline(src string) (runs []Run, unbalanced bool) {
 		case '!':
 			if m := imgRe.FindStringSubmatch(rest); m != nil {
 				flushText()
-				runs = append(runs, Run{Img: m[2], Alt: unescapeAlt(m[1])})
+				runs = append(runs, Run{Kind: RunImage, Src: m[2], Alt: unescapeAlt(m[1])})
 				i += len(m[0])
 				continue
 			}
@@ -184,7 +188,7 @@ func ParseInline(src string) (runs []Run, unbalanced bool) {
 		case '[':
 			if m := noteRefRe.FindStringSubmatch(rest); m != nil {
 				flushText()
-				runs = append(runs, Run{Note: m[1]})
+				runs = append(runs, Run{Kind: RunNote, Note: m[1]})
 				i += len(m[0])
 				continue
 			}
@@ -194,7 +198,11 @@ func ParseInline(src string) (runs []Run, unbalanced bool) {
 			for _, t := range htmlTags {
 				if strings.HasPrefix(rest, t.tag) {
 					flushText()
-					*t.flag = t.state
+					if t.state {
+						style |= t.flag
+					} else {
+						style &^= t.flag
+					}
 					i += len(t.tag)
 					matched = true
 					break
@@ -209,7 +217,7 @@ func ParseInline(src string) (runs []Run, unbalanced bool) {
 	}
 
 	flushText()
-	return runs, unbalanced || italicDelim != 0 || boldDelim != 0 || cur.U || cur.Sup || cur.Sub
+	return runs, unbalanced || italicDelim != 0 || boldDelim != 0 || style != 0
 }
 
 func hardBreak(line string) bool {
@@ -275,8 +283,12 @@ func isTableDelimiterRow(cells []string) bool {
 	return len(cells) > 0
 }
 
+func startsCodeFence(line string) bool {
+	return strings.HasPrefix(line, "```") && !strings.Contains(strings.TrimLeft(line, "`"), "`")
+}
+
 func startsBlockSyntax(line string) bool {
-	if strings.HasPrefix(line, ":::") || strings.HasPrefix(line, "```") ||
+	if strings.HasPrefix(line, ":::") || startsCodeFence(line) ||
 		line == "---" || line == "* * *" || line == "***" ||
 		strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "|") || olItemRe.MatchString(line) ||
 		(strings.HasPrefix(line, "#") && headRe.MatchString(line)) ||
@@ -338,12 +350,14 @@ func (p *mdParser) flushParagraph() {
 	if len(p.paraLines) == 0 {
 		return
 	}
-	p.doc.Blocks = append(p.doc.Blocks, Block{
-		Kind:    p.pendingKind,
-		Ordered: p.pendingOrdered,
-		Wrap:    p.currentWrap(),
-		Runs:    p.parseInline(joinLines(p.paraLines), p.paraStartLine),
-	})
+	if runs := p.parseInline(joinLines(p.paraLines), p.paraStartLine); len(runs) > 0 {
+		p.doc.Blocks = append(p.doc.Blocks, Block{
+			Kind:    p.pendingKind,
+			Ordered: p.pendingOrdered,
+			Wrap:    p.currentWrap(),
+			Runs:    runs,
+		})
+	}
 	p.paraLines, p.pendingKind, p.pendingOrdered = nil, KindParagraph, false
 }
 
@@ -408,7 +422,7 @@ func ParseMD(src string) Doc {
 		case len(p.paraLines) > 0 && hardBreak(p.paraLines[len(p.paraLines)-1]):
 			p.paraLines = append(p.paraLines, line)
 
-		case strings.HasPrefix(line, "```"):
+		case startsCodeFence(line):
 			fenceLen := len(line) - len(strings.TrimLeft(line, "`"))
 			fence := line[:fenceLen]
 			startLine := lineNum
@@ -424,7 +438,7 @@ func ParseMD(src string) Doc {
 			if !closed {
 				p.doc.Warn = append(p.doc.Warn, fmt.Sprintf("line %d: unclosed ``` code block", startLine))
 			}
-			p.addBlock(Block{Kind: KindCode, Runs: []Run{{Text: strings.Join(codeLines, "\n"), Code: true}}})
+			p.addBlock(Block{Kind: KindCode, Code: strings.Join(codeLines, "\n")})
 
 		case strings.HasPrefix(line, ":::"):
 			p.flushParagraph()
@@ -444,7 +458,9 @@ func ParseMD(src string) Doc {
 
 		case strings.HasPrefix(line, "#"):
 			if m := headRe.FindStringSubmatch(line); m != nil {
-				p.addBlock(Block{Kind: KindHeading, Level: len(m[1]), Runs: p.parseInline(m[2], lineNum)})
+				if runs := p.parseInline(m[2], lineNum); len(runs) > 0 {
+					p.addBlock(Block{Kind: KindHeading, Level: len(m[1]), Runs: runs})
+				}
 			} else {
 				p.appendParaLine(line, lineNum)
 			}

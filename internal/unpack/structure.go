@@ -4,107 +4,134 @@ package unpack
 import (
 	"epubmd/internal/markdown"
 	"path"
-	"regexp"
 	"slices"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 )
 
-func lowerForLang(s, lang string) string {
-	if strings.HasPrefix(lang, "tr") {
-		return strings.ToLowerSpecial(unicode.TurkishCase, s)
-	}
-	return strings.ToLower(s)
-}
-
-var foldDiacritics = strings.NewReplacer(
-	"ı", "i", "ğ", "g", "ü", "u", "ş", "s", "ö", "o", "ç", "c", "\u0307", "",
-	"ä", "a", "ß", "ss", "é", "e", "è", "e", "ê", "e", "ë", "e",
-	"á", "a", "à", "a", "â", "a", "ã", "a", "ą", "a",
-	"í", "i", "ì", "i", "î", "i", "ï", "i",
-	"ó", "o", "ò", "o", "ô", "o", "õ", "o",
-	"ú", "u", "ù", "u", "û", "u",
-	"ñ", "n", "ń", "n", "ć", "c", "ł", "l", "ś", "s", "ź", "z", "ż", "z",
-)
-
-// normalizeKey strips punctuation/whitespace and folds Latin/Turkish diacritics for fuzzy matching.
-func normalizeKey(s, lang string) string {
-	folded := foldDiacritics.Replace(lowerForLang(s, lang))
-	return strings.Map(func(r rune) rune {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			return r
-		}
-		return -1
-	}, folded)
-}
-
-func retitle(heading *markdown.Block, newTitle string) {
-	runs := []markdown.Run{{Text: newTitle}}
-	for _, r := range heading.Runs {
-		if r.Note != "" {
-			runs = append(runs, r)
+func hasInlineStyle(runs []markdown.Run) bool {
+	for _, r := range runs {
+		switch r.Kind {
+		case markdown.RunCode, markdown.RunImage, markdown.RunNote:
+			return true
+		case markdown.RunText:
+			if r.Style != 0 {
+				return true
+			}
 		}
 	}
-	heading.Runs = runs
+	return false
+}
+
+// stripUniformBold clears StyleBold when every non-empty text run in runs is bold,
+// preventing CSS `p.ch { font-weight: bold }` from producing `## **Title**` while keeping partial bold.
+func stripUniformBold(runs []markdown.Run) []markdown.Run {
+	hasText, allBold := false, true
+	for _, r := range runs {
+		if r.Kind == markdown.RunText && strings.TrimSpace(r.Text) != "" {
+			hasText = true
+			if !r.Style.Has(markdown.StyleBold) {
+				allBold = false
+				break
+			}
+		}
+	}
+	if !hasText || !allBold {
+		return runs
+	}
+	out := slices.Clone(runs)
+	for i := range out {
+		if out[i].Kind == markdown.RunText {
+			out[i].Style &^= markdown.StyleBold
+		}
+	}
+	return markdown.Normalize(out)
 }
 
 func textRuneCount(blocks []markdown.Block) int {
 	total := 0
 	for _, b := range blocks {
-		if b.Kind == markdown.KindParagraph || b.Kind == markdown.KindListItem || b.Kind == markdown.KindCode {
+		switch b.Kind {
+		case markdown.KindParagraph, markdown.KindListItem:
 			total += utf8.RuneCountInString(markdown.PlainText(b.Runs))
+		case markdown.KindCode:
+			total += utf8.RuneCountInString(b.Code)
 		}
 	}
 	return total
 }
 
+func unpackBlocksToBlocks(ubs []unpackBlock) []markdown.Block {
+	out := make([]markdown.Block, len(ubs))
+	for i, ub := range ubs {
+		out[i] = ub.block
+	}
+	return out
+}
+
+func hasAnyImage(blocks []markdown.Block) bool {
+	for _, b := range blocks {
+		if b.Kind == markdown.KindImage {
+			return true
+		}
+		for _, r := range b.Runs {
+			if r.Kind == markdown.RunImage {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // sectionHeading determines the main heading of a spine file, normalizes heading levels,
 // merges consecutive split headings, and moves the heading to the top when appropriate.
-func (u *unpacker) sectionHeading(blocks []markdown.Block, tocLabel string) []markdown.Block {
+func (u *unpacker) sectionHeading(ubs []unpackBlock, tocLabel string) []markdown.Block {
 	lang := u.book.MetaValue("language")
-	isShortPage := textRuneCount(blocks) < 200
-	firstIdx := slices.IndexFunc(blocks, func(b markdown.Block) bool { return b.Kind == markdown.KindHeading })
+	isShortPage := textRuneCount(unpackBlocksToBlocks(ubs)) < 200
+	firstIdx := slices.IndexFunc(ubs, func(ub unpackBlock) bool { return ub.block.Kind == markdown.KindHeading })
 
 	seenH1 := false
-	for i := range blocks {
-		if blocks[i].Kind != markdown.KindHeading {
+	for i := range ubs {
+		if ubs[i].block.Kind != markdown.KindHeading {
 			continue
 		}
 		switch {
-		case blocks[i].Level == -1:
-			blocks[i].Level = 1
-		case blocks[i].Level == 1 && isShortPage:
-		case blocks[i].Level <= 2:
-			seenH1 = seenH1 || blocks[i].Level == 1
-			if blocks[i].Level == 2 && seenH1 {
-				blocks[i].Level = 3
+		case ubs[i].isPart:
+			ubs[i].block.Level = 1
+			ubs[i].isPart = false
+		case ubs[i].block.Level == 1 && isShortPage:
+		case ubs[i].block.Level <= 2:
+			seenH1 = seenH1 || ubs[i].block.Level == 1
+			if ubs[i].block.Level == 2 && seenH1 {
+				ubs[i].block.Level = 3
 			} else {
-				blocks[i].Level = 2
+				ubs[i].block.Level = 2
 			}
 		default:
-			blocks[i].Level = 3
+			ubs[i].block.Level = 3
 		}
 	}
 
+	blocks := unpackBlocksToBlocks(ubs)
+
 	if firstIdx < 0 {
-		findCandidate := func(matchFn func(markdown.Block) bool) int {
-			for i, b := range blocks {
-				if b.Kind != markdown.KindParagraph {
+		findCandidate := func(matchFn func(unpackBlock) bool) int {
+			for i, ub := range ubs {
+				if ub.block.Kind != markdown.KindParagraph {
 					continue
 				}
-				if n := utf8.RuneCountInString(markdown.PlainText(b.Runs)); n > 0 && n <= 80 && matchFn(b) {
+				if n := utf8.RuneCountInString(markdown.PlainText(ub.block.Runs)); n > 0 && n <= 80 && matchFn(ub) {
 					return i
 				}
 				return -1
 			}
 			return -1
 		}
-		cand := findCandidate(func(b markdown.Block) bool {
-			return tocLabel != "" && normalizeKey(markdown.PlainText(b.Runs), lang) == normalizeKey(tocLabel, lang)
+		cand := findCandidate(func(ub unpackBlock) bool {
+			return tocLabel != "" && normalizeKey(markdown.PlainText(ub.block.Runs), lang) == normalizeKey(tocLabel, lang)
 		})
 		if cand < 0 {
-			cand = findCandidate(func(b markdown.Block) bool { return b.Size >= 1.4 })
+			cand = findCandidate(func(ub unpackBlock) bool { return ub.fontSize >= 1.4 })
 		}
 		switch {
 		case cand >= 0:
@@ -112,10 +139,18 @@ func (u *unpacker) sectionHeading(blocks []markdown.Block, tocLabel string) []ma
 			if isShortPage && tocLabel != "" {
 				level = 1
 			}
-			blocks[cand] = markdown.Block{Kind: markdown.KindHeading, Level: level, Runs: []markdown.Run{{Text: markdown.PlainText(blocks[cand].Runs)}}}
+			blocks[cand] = markdown.Block{
+				Kind:  markdown.KindHeading,
+				Level: level,
+				Runs:  stripUniformBold(blocks[cand].Runs),
+			}
 			firstIdx = cand
 		case tocLabel != "" && textRuneCount(blocks) > 0:
-			return slices.Insert(blocks, 0, markdown.Block{Kind: markdown.KindHeading, Level: 2, Runs: []markdown.Run{{Text: tocLabel}}})
+			return slices.Insert(blocks, 0, markdown.Block{
+				Kind:  markdown.KindHeading,
+				Level: 2,
+				Runs:  []markdown.Run{{Kind: markdown.RunText, Text: tocLabel}},
+			})
 		default:
 			return blocks
 		}
@@ -125,13 +160,15 @@ func (u *unpacker) sectionHeading(blocks []markdown.Block, tocLabel string) []ma
 	h.Wrap = ""
 	endIdx := firstIdx + 1
 	for endIdx < len(blocks) && blocks[endIdx].Kind == markdown.KindHeading && blocks[endIdx].Level == h.Level {
-		joined := markdown.PlainText(h.Runs) + " " + markdown.PlainText(blocks[endIdx].Runs)
-		h.Runs = slices.Concat(h.Runs, blocks[endIdx].Runs)
-		retitle(&h, joined)
+		merged := make([]markdown.Run, 0, len(h.Runs)+1+len(blocks[endIdx].Runs))
+		merged = append(merged, h.Runs...)
+		merged = append(merged, markdown.Run{Kind: markdown.RunText, Text: " "})
+		merged = append(merged, blocks[endIdx].Runs...)
+		h.Runs = markdown.Normalize(merged)
 		endIdx++
 	}
-	if tocLabel != "" && normalizeKey(tocLabel, lang) == normalizeKey(markdown.PlainText(h.Runs), lang) {
-		retitle(&h, tocLabel)
+	if tocLabel != "" && !hasInlineStyle(h.Runs) && normalizeKey(tocLabel, lang) == normalizeKey(markdown.PlainText(h.Runs), lang) {
+		h.Runs = []markdown.Run{{Kind: markdown.RunText, Text: tocLabel}}
 	}
 	for _, prior := range blocks[:firstIdx] {
 		if prior.Kind == markdown.KindParagraph && prior.Wrap == "" {
@@ -141,13 +178,7 @@ func (u *unpacker) sectionHeading(blocks []markdown.Block, tocLabel string) []ma
 	return slices.Insert(slices.Concat(blocks[:firstIdx], blocks[endIdx:]), 0, h)
 }
 
-// Patterns recognize common non-book boilerplate pages across major languages (EN, TR, DE, FR, ES, IT, PT, NL, PL, RU).
-var (
-	junkFileRe = regexp.MustCompile(`^(toc|nav|contents|icindekiler|inhalt|sommaire|indice|sumario|inhoud|copyright|kunye|impressum|colophon|title|titlepage|halftitle|ickapak)\d*$|aboutthe(author|publisher)|about_the_(author|publisher)|otherbooks|alsoby|_(cop|toc|tp|adc|ath)_`)
-	junkHeadRe = regexp.MustCompile(`^(contents|tableofcontents|icindekiler|inhalt|inhaltsverzeichnis|sommaire|tabledesmatieres|indice|sumario|inhoud|spistresci|содержание|оглавление|copyright|kunye|impressum|colophon|titlepage|abouttheauthor|aboutthepublisher|alsoby.*|otherbooks.*|bythesameauthor|booksby.*|yazarhakkinda|yazarindiger.*|uberdenautor|aproposdelauteur|sobreelautor|sobreoautor)$`)
-)
-
-func (u *unpacker) nonBookReason(filePath, tocLabel string, blocks []markdown.Block) string {
+func (u *unpacker) nonBookReason(filePath, tocLabel string, blocks []markdown.Block, hasSubstantialBody bool) string {
 	lang := u.book.MetaValue("language")
 	base := path.Base(filePath)
 	stem := foldDiacritics.Replace(lowerForLang(strings.TrimSuffix(base, path.Ext(base)), "tr"))
@@ -161,6 +192,10 @@ func (u *unpacker) nonBookReason(filePath, tocLabel string, blocks []markdown.Bl
 	}
 	if junkHeadRe.MatchString(normalizeKey(heading, lang)) {
 		return "heading"
+	}
+
+	if hasSubstantialBody || hasAnyImage(blocks) {
+		return ""
 	}
 
 	known := map[string]bool{}
@@ -209,11 +244,32 @@ func dropEdgeBreaks(blocks []markdown.Block) []markdown.Block {
 	return out
 }
 
-// Matches back-matter section titles across major languages (EN, TR, DE, FR, ES, IT, PT, NL, PL, RU).
-var backMatterRe = regexp.MustCompile(`^(sondeyis|sonsoz|epilog|epilogue|epilogo|nachwort|postface|posfacio|afterword|ek|ekler|appendix.*|anhang.*|annexe.*|apendice.*|appendice.*|glossary|sozluk|glossar|glossaire|glosario|glossario|tesekkur|acknowledge?ments?|danksagung|remerciements|agradecimientos|agradecimentos|эпилог|послесловие|приложение|глоссарий)$`)
+func dropEdgeUnpackBreaks(ubs []unpackBlock) []unpackBlock {
+	isContent := func(b markdown.Block) bool {
+		return b.Kind == markdown.KindParagraph || b.Kind == markdown.KindListItem || b.Kind == markdown.KindTable || b.Kind == markdown.KindCode
+	}
+	out := make([]unpackBlock, 0, len(ubs))
+	for i, ub := range ubs {
+		if ub.block.Kind == markdown.KindBreak {
+			if len(out) == 0 || !isContent(out[len(out)-1].block) {
+				continue
+			}
+			next := i + 1
+			for next < len(ubs) && ubs[next].block.Kind == markdown.KindBreak {
+				next++
+			}
+			prev := out[len(out)-1].block
+			if next == len(ubs) || !isContent(ubs[next].block) || (prev.Wrap != "" && prev.Wrap == ubs[next].block.Wrap) {
+				continue
+			}
+		}
+		out = append(out, ub)
+	}
+	return out
+}
 
-// PromoteBackMatter elevates back-matter chapters after the final H1 part to top-level H1.
-func PromoteBackMatter(blocks []markdown.Block, lang string) {
+// promoteBackMatter elevates back-matter chapters after the final H1 part to top-level H1.
+func promoteBackMatter(blocks []markdown.Block, lang string) {
 	lastH1 := -1
 	for i, b := range blocks {
 		if b.Kind == markdown.KindHeading && b.Level == 1 {

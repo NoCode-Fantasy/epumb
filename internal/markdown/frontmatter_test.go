@@ -14,6 +14,7 @@ author:
   - Alice Smith
   - Bob Jones
 language: en
+direction: rtl
 series: Epic Saga
 series_index: 2
 date: 2020-05-01
@@ -28,6 +29,7 @@ description: |
   Second paragraph.
 calibre:rating: 10
 schema:accessMode: textual
+a11y:certifiedBy: Tester
 ---
 
 ## Chapter 1
@@ -41,6 +43,9 @@ Hello.
 	}
 	if doc.Meta.Get("title") != "Sample: Book" {
 		t.Errorf("title = %q", doc.Meta.Get("title"))
+	}
+	if doc.Meta.Get("direction") != "rtl" {
+		t.Errorf("direction = %q", doc.Meta.Get("direction"))
 	}
 	if !slices.Equal(doc.Meta.Values("author"), []string{"Alice Smith", "Bob Jones"}) {
 		t.Errorf("author = %v", doc.Meta.Values("author"))
@@ -58,6 +63,9 @@ Hello.
 	if doc.Meta.Get("schema:accessMode") != "textual" {
 		t.Errorf("schema:accessMode = %q", doc.Meta.Get("schema:accessMode"))
 	}
+	if doc.Meta.Get("a11y:certifiedBy") != "Tester" {
+		t.Errorf("a11y:certifiedBy = %q", doc.Meta.Get("a11y:certifiedBy"))
+	}
 
 	// Verify serialized frontmatter round-trips cleanly.
 	var first, second strings.Builder
@@ -71,28 +79,24 @@ Hello.
 }
 
 func TestFrontmatterInlineListAndFoldedScalar(t *testing.T) {
-	input := `---
-title: Folded Test
-tags: [Fantasy, "Sci-Fi, Epic", 'High Magic']
-description: >
-  Line one
-  line two.
-
-  Second paragraph.
----
-
-## One
-
-Text.
-`
+	input := "\ufeff---\r\n# comment line\r\ntitle: Folded Test\r\ntags: [Fantasy, \"Sci-Fi, Epic\", 'High Magic', 'It''s Fine']\r\ndescription: >\r\n  Line one\r\n  line two.\r\n\r\n  Second paragraph.\r\n---\r\n\r\n## One\r\n\r\nText.\r\n"
 	doc := ParseMD(input)
-	wantTags := []string{"Fantasy", "Sci-Fi, Epic", "High Magic"}
+	wantTags := []string{"Fantasy", "Sci-Fi, Epic", "High Magic", "It's Fine"}
 	if !slices.Equal(doc.Meta.Values("tags"), wantTags) {
 		t.Errorf("tags = %v, want %v", doc.Meta.Values("tags"), wantTags)
 	}
 	wantDesc := "Line one line two.\n\nSecond paragraph."
 	if doc.Meta.Get("description") != wantDesc {
 		t.Errorf("description = %q, want %q", doc.Meta.Get("description"), wantDesc)
+	}
+}
+
+func TestFrontmatterQuotingEdgeCases(t *testing.T) {
+	for _, val := range []string{"", " leading", "trailing ", "has: colon", "#hash", "-dash", "quote\"here", "[list]"} {
+		quoted := Quote(val)
+		if got := Unquote(quoted); got != val {
+			t.Errorf("Unquote(Quote(%q)) = %q (quoted=%s)", val, got, quoted)
+		}
 	}
 }
 

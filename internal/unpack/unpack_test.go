@@ -1,0 +1,230 @@
+package unpack
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestUnpackMessyAndNoOverwrite(t *testing.T) {
+	dir := t.TempDir()
+	inPath := filepath.Join(dir, "m.epub")
+	outDir := filepath.Join(dir, "m")
+
+	writeTestZip(t, inPath, map[string]string{
+		"META-INF/container.xml": `<container><rootfiles><rootfile full-path="O/b.opf"/></rootfiles></container>`,
+		"O/b.opf": `<package><metadata><title>Sample: Book</title><language>en</language></metadata><manifest>
+<item id="a" href="a.html" media-type="application/xhtml+xml"/><item id="c" href="c.html" media-type="application/xhtml+xml"/>
+<item id="s" href="s.css" media-type="text/css"/></manifest><spine><itemref idref="c"/><itemref idref="a"/></spine></package>`,
+		"O/s.css":  `.it{font-style:italic} .dc{float:left;font-weight:bold} .ep{margin:1em 2em;font-style:italic}`,
+		"O/c.html": `<html><body><p>Copyright notice</p></body></html>`,
+		"O/a.html": `<html><head><title/></head><body><div class="ep"><p>Epigraph</p></div><h2>FIRST</h2>
+<p><a id="p1"/><span class="dc">A</span>n <span class="it">italic</span> word<a href="#n1">1</a></p>
+<p class="extract">New scene</p><aside id="n1"><p><a href="#x">1</a> Footnote text</p></aside></body></html>`,
+	})
+	opt := Options{Map: map[string]string{"extract": "break"}}
+
+	if _, err := Unpack(inPath, outDir, opt); err != nil {
+		t.Fatal(err)
+	}
+
+	got := readTestFile(t, filepath.Join(outDir, "book.md"))
+	want := "## FIRST\n\n::: epigraph\n\nEpigraph\n\n:::\n\nAn _italic_ word[^1]\n\n* * *\n\nNew scene"
+
+	if !strings.Contains(got, want) || !strings.Contains(got, "[^1]: Footnote text") {
+		t.Errorf("unexpected unpack output:\n%s", got)
+	}
+	if _, err := Unpack(inPath, outDir, opt); err == nil {
+		t.Error("existing book.md should not be overwritten")
+	}
+}
+
+func TestUnpackImageNamesAreCaseInsensitiveUnique(t *testing.T) {
+	_, images := unpackBody(t,
+		`<h2>Bir</h2><p><img src="A/x.jpg"/></p><p>t</p><p><img src="B/X.jpg"/></p>`,
+		map[string]string{"O/A/x.jpg": "a", "O/B/X.jpg": "b"})
+
+	if len(images) != 2 || images[0] == images[1] {
+		t.Errorf("x.jpg and X.jpg would collide on Windows/macOS, got %v", images)
+	}
+}
+
+func TestUnpackTableNestedAndBlockCells(t *testing.T) {
+	got, _ := unpackBody(t, `<h2>Bir</h2>
+<table><tr><td>tr</td><td>td</td></tr></table>
+<table>
+<tr><td><p>First</p><p>Second</p></td><td><table><tr><td>Inner</td></tr></table></td></tr>
+</table>`, nil)
+
+	if !strings.Contains(got, "| tr | td |\n\n") {
+		t.Errorf("a cell whose text is \"tr\" must not create an extra empty row:\n%s", got)
+	}
+	if !strings.Contains(got, "| First Second |") {
+		t.Errorf("block children inside <td> must be space-separated:\n%s", got)
+	}
+	if strings.Contains(got, "\n| Inner |") {
+		t.Errorf("nested <table> rows must not be duplicated into outer table:\n%s", got)
+	}
+
+	hidden, _ := unpackBody(t, `<h2>Table</h2><table>
+<tr><td>Show</td><td style="display:none">HideCell</td></tr>
+<tr style="display:none"><td>HideRow</td><td>Gone</td></tr>
+</table>`, nil)
+	if !strings.Contains(hidden, "| Show |\n") || strings.Contains(hidden, "HideCell") || strings.Contains(hidden, "HideRow") {
+		t.Errorf("hidden table row/cell must be skipped:\n%s", hidden)
+	}
+}
+
+func TestUnpackWrappedListItems(t *testing.T) {
+	got, _ := unpackBody(t, `<h2>List</h2><ul>
+<li><p>First item</p></li>
+<li><p>Second line 1</p><p>Second line 2</p></li>
+</ul><p>After list.</p>`, nil)
+
+	want := "- First item\n- Second line 1\\\nSecond line 2\n\nAfter list."
+	if !strings.Contains(got, want) {
+		t.Errorf("wrapped <li><p> items should remain list items:\n%s", got)
+	}
+}
+
+func TestUnpackMidBookShortChapterNotDroppedAsTitlePage(t *testing.T) {
+	dir := t.TempDir()
+	inPath := filepath.Join(dir, "mid.epub")
+	outDir := filepath.Join(dir, "out")
+	longBody := strings.Repeat("This is substantial body prose filling the first chapter. ", 20)
+
+	writeTestZip(t, inPath, map[string]string{
+		"META-INF/container.xml": `<container><rootfiles><rootfile full-path="O/b.opf"/></rootfiles></container>`,
+		"O/b.opf": `<package><metadata><title>Storm</title><language>en</language></metadata>
+<manifest>
+  <item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>
+  <item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/>
+</manifest>
+<spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>`,
+		"O/c1.xhtml": `<html><body><h2>One</h2><p>` + longBody + `</p></body></html>`,
+		"O/c2.xhtml": `<html><body><h2>Storm</h2><p>Storm</p></body></html>`,
+	})
+
+	if _, err := Unpack(inPath, outDir, Options{}); err != nil {
+		t.Fatal(err)
+	}
+	got := readTestFile(t, filepath.Join(outDir, "book.md"))
+	if !strings.Contains(got, "## Storm\n\nStorm") {
+		t.Errorf("mid-book short chapter matching title word must NOT be dropped:\n%s", got)
+	}
+}
+
+func TestUnpackEmptyAnchorParagraphIsNotSceneBreak(t *testing.T) {
+	got, _ := unpackBody(t, `<h2>One</h2>
+<p>First paragraph.</p>
+<p><a id="p1"/></p>
+<p><span id="pg2"></span></p>
+<p>Second paragraph.</p>
+<p>&nbsp;</p>
+<p>Third paragraph.</p>
+<p><br/></p>
+<p>Fourth paragraph.</p>`, nil)
+
+	if strings.Contains(got, "First paragraph.\n\n* * *\n\nSecond paragraph.") {
+		t.Errorf("anchor-only <p> must not create a scene break:\n%s", got)
+	}
+	if !strings.Contains(got, "First paragraph.\n\nSecond paragraph.") {
+		t.Errorf("expected adjacent paragraphs without fake break:\n%s", got)
+	}
+	if !strings.Contains(got, "Second paragraph.\n\n* * *\n\nThird paragraph.\n\n* * *\n\nFourth paragraph.") {
+		t.Errorf("intentional <p>&nbsp;</p> and <p><br/></p> breaks must remain:\n%s", got)
+	}
+}
+
+func TestUnpackNoEmptyImagesDirAndRemovedPlaceholder(t *testing.T) {
+	dir := t.TempDir()
+	inEPUB := filepath.Join(dir, "b.epub")
+	outDir := filepath.Join(dir, "out")
+
+	writeTestZip(t, inEPUB, map[string]string{
+		"META-INF/container.xml": `<container><rootfiles><rootfile full-path="O/b.opf"/></rootfiles></container>`,
+		"O/b.opf": `<package><metadata><title>T</title><language>en</language></metadata>
+<manifest>
+  <item id="c" href="copyright.xhtml" media-type="application/xhtml+xml"/>
+  <item id="a" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+  <item id="i" href="ad.jpg" media-type="image/jpeg"/>
+</manifest>
+<spine><itemref idref="c"/><itemref idref="a"/></spine></package>`,
+		"O/copyright.xhtml": `<html><body><p>Copyright</p><p><img src="ad.jpg"/></p></body></html>`,
+		"O/ch1.xhtml":       `<html><body><h2>One</h2><p>Prose mentioning images/ad.jpg literally.</p></body></html>`,
+		"O/ad.jpg":          "jpegbytes",
+	})
+
+	report, err := Unpack(inEPUB, outDir, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Images != 0 {
+		t.Errorf("expected 0 referenced images, got %d", report.Images)
+	}
+	if _, err := os.Stat(filepath.Join(outDir, "images")); !os.IsNotExist(err) {
+		t.Errorf("images/ directory should not be created when 0 images are written")
+	}
+
+	removed := readTestFile(t, filepath.Join(outDir, "removed.md"))
+	if strings.Contains(removed, "images/") || !strings.Contains(removed, "[image]") {
+		t.Errorf("removed.md should use an [image] placeholder, got:\n%s", removed)
+	}
+}
+
+func TestUnpackMapHeadingActionsAndPerDocCSS(t *testing.T) {
+	dir := t.TempDir()
+	inPath := filepath.Join(dir, "b.epub")
+	outDir := filepath.Join(dir, "out")
+
+	writeTestZip(t, inPath, map[string]string{
+		"META-INF/container.xml": `<container><rootfiles><rootfile full-path="O/b.opf"/></rootfiles></container>`,
+		"O/b.opf": `<package><metadata><title>T</title><language>en</language></metadata><manifest>
+<item id="s1" href="title.css" media-type="text/css"/>
+<item id="s2" href="book.css" media-type="text/css"/>
+<item id="p1" href="intro.xhtml" media-type="application/xhtml+xml"/>
+<item id="p2" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest>
+<spine><itemref idref="p1"/><itemref idref="p2"/></spine></package>`,
+		"O/title.css":   `p { text-align: center }`,
+		"O/book.css":    `.em { font-style: italic }`,
+		"O/intro.xhtml": `<html><head><link rel="stylesheet" href="title.css"/><style>p { font-weight: bold }</style></head><body><h2>Intro</h2><p>Centered bold intro.</p></body></html>`,
+		"O/ch1.xhtml":   `<html><head><link rel="stylesheet" href="book.css"/></head><body><p class="pt">Book One</p><p class="ch">First Chapter</p><p>Plain <span class="em">prose</span> here.</p><p class="sub">A Subheading</p><p>More.</p></body></html>`,
+	})
+	opt := Options{Map: map[string]string{"pt": "h1", "ch": "h2", "sub": "h3"}}
+	if _, err := Unpack(inPath, outDir, opt); err != nil {
+		t.Fatal(err)
+	}
+
+	got := readTestFile(t, filepath.Join(outDir, "book.md"))
+	for _, want := range []string{
+		"## Intro\n\n::: center\n\n**Centered bold intro.**\n\n:::",
+		"\n# Book One\n",
+		"\n## First Chapter\n",
+		"Plain _prose_ here.",
+		"\n### A Subheading\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+}
+
+func TestUnpackRTLEPUBSetsDirection(t *testing.T) {
+	dir := t.TempDir()
+	inPath := filepath.Join(dir, "ar.epub")
+	outDir := filepath.Join(dir, "out")
+
+	writeTestZip(t, inPath, map[string]string{
+		"META-INF/container.xml": `<container><rootfiles><rootfile full-path="O/b.opf"/></rootfiles></container>`,
+		"O/b.opf":                `<package version="3.0"><metadata><dc:title>كتاب</dc:title><dc:language>ar</dc:language></metadata><manifest><item id="c" href="c.xhtml" media-type="application/xhtml+xml"/></manifest><spine page-progression-direction="rtl"><itemref idref="c"/></spine></package>`,
+		"O/c.xhtml":              `<html><body><h2>الفصل الأول</h2><p>مرحبا بالعالم.</p></body></html>`,
+	})
+	if _, err := Unpack(inPath, outDir, Options{}); err != nil {
+		t.Fatal(err)
+	}
+	got := readTestFile(t, filepath.Join(outDir, "book.md"))
+	if !strings.Contains(got, "direction: rtl\n") {
+		t.Errorf("expected direction: rtl in frontmatter:\n%s", got)
+	}
+}
