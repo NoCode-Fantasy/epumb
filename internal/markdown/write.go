@@ -11,31 +11,48 @@ import (
 // EscapeText escapes Markdown-significant punctuation so literal characters survive round-trips.
 func EscapeText(s string) string {
 	runes := []rune(s)
-	var builder strings.Builder
-	builder.Grow(len(s))
-
+	var b strings.Builder
+	b.Grow(len(s))
 	for i, ch := range runes {
 		var next rune
 		if i+1 < len(runes) {
 			next = runes[i+1]
 		}
-
-		needsEscape := ch == '\\' || ch == '*' || ch == '_' ||
+		if ch == '\\' || ch == '*' || ch == '_' || ch == '`' ||
 			(ch == '<' && (next == '/' || unicode.IsLetter(next))) ||
-			(ch == '[' && (next == '^' || (i > 0 && runes[i-1] == '!')))
-
-		if needsEscape {
-			builder.WriteByte('\\')
+			(ch == '[' && (next == '^' || (i > 0 && runes[i-1] == '!'))) {
+			b.WriteByte('\\')
 		}
-		builder.WriteRune(ch)
+		b.WriteRune(ch)
 	}
-	return builder.String()
+	return b.String()
 }
 
-var blockStartRe = regexp.MustCompile(`^(#|- |:::|\||---|!\[|\[\^)`)
+func escapeAlt(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `[`, `\[`, `]`, `\]`, "\n", " ").Replace(s)
+}
+
+func formatCodeSpan(s string) string {
+	fence := "`"
+	for strings.Contains(s, fence) {
+		fence += "`"
+	}
+	if strings.HasPrefix(s, "`") || strings.HasSuffix(s, "`") || (strings.HasPrefix(s, " ") && strings.HasSuffix(s, " ") && strings.TrimSpace(s) != "") {
+		return fence + " " + s + " " + fence
+	}
+	return fence + s + fence
+}
+
+var (
+	blockStartRe = regexp.MustCompile(`^(#|- |:::|` + "```" + `|\||---|!\[|\[\^)`)
+	olStartRe    = regexp.MustCompile(`^(\d+)\. `)
+)
 
 func guardBlockStart(line string) string {
-	if blockStartRe.MatchString(line) && !strings.HasPrefix(line, "![](") && !strings.HasPrefix(line, "[^") {
+	if m := olStartRe.FindStringSubmatch(line); m != nil {
+		return m[1] + `\. ` + line[len(m[0]):]
+	}
+	if blockStartRe.MatchString(line) && !strings.HasPrefix(line, "![") && !strings.HasPrefix(line, "[^") {
 		return "\\" + line
 	}
 	return line
@@ -43,74 +60,56 @@ func guardBlockStart(line string) string {
 
 // InlineMD serializes a slice of Runs into inline Markdown syntax.
 func InlineMD(runs []Run) string {
-	var builder strings.Builder
-
-	for _, run := range runs {
+	var b strings.Builder
+	for _, r := range runs {
 		switch {
-		case run.Img != "":
-			fmt.Fprintf(&builder, "![](%s)", run.Img)
-		case run.Note != "":
-			fmt.Fprintf(&builder, "[^%s]", run.Note)
-		case run.Text == "\n":
-			builder.WriteString("\\\n")
+		case r.Img != "":
+			fmt.Fprintf(&b, "![%s](%s)", escapeAlt(r.Alt), r.Img)
+		case r.Note != "":
+			fmt.Fprintf(&b, "[^%s]", r.Note)
+		case r.Text == "\n":
+			b.WriteString("\\\n")
+		case r.Code:
+			b.WriteString(formatCodeSpan(r.Text))
 		default:
-			core := strings.TrimSpace(run.Text)
+			core := strings.TrimSpace(r.Text)
 			if core == "" {
-				builder.WriteString(run.Text)
+				b.WriteString(r.Text)
 				continue
 			}
+			leadIdx := strings.Index(r.Text, core)
+			b.WriteString(r.Text[:leadIdx])
 
-			// Keep surrounding spaces outside formatting markers (e.g. " _word_ ", not "_ word _").
-			leadIdx := strings.Index(run.Text, core)
-			lead := run.Text[:leadIdx]
-			trail := run.Text[leadIdx+len(core):]
-
-			builder.WriteString(lead)
-			if run.U {
-				builder.WriteString("<u>")
+			tags := [...]struct {
+				on          bool
+				open, close string
+			}{
+				{r.U, "<u>", "</u>"},
+				{r.Sup, "<sup>", "</sup>"},
+				{r.Sub, "<sub>", "</sub>"},
+				{r.B, "**", "**"},
+				{r.I, "_", "_"},
 			}
-			if run.Sup {
-				builder.WriteString("<sup>")
+			for _, t := range tags {
+				if t.on {
+					b.WriteString(t.open)
+				}
 			}
-			if run.Sub {
-				builder.WriteString("<sub>")
+			b.WriteString(EscapeText(core))
+			for i := len(tags) - 1; i >= 0; i-- {
+				if tags[i].on {
+					b.WriteString(tags[i].close)
+				}
 			}
-			if run.B {
-				builder.WriteString("**")
-			}
-			if run.I {
-				builder.WriteString("_")
-			}
-
-			builder.WriteString(EscapeText(core))
-
-			if run.I {
-				builder.WriteString("_")
-			}
-			if run.B {
-				builder.WriteString("**")
-			}
-			if run.Sub {
-				builder.WriteString("</sub>")
-			}
-			if run.Sup {
-				builder.WriteString("</sup>")
-			}
-			if run.U {
-				builder.WriteString("</u>")
-			}
-			builder.WriteString(trail)
+			b.WriteString(r.Text[leadIdx+len(core):])
 		}
 	}
 
-	result := builder.String()
-	if !strings.Contains(result, "\n") {
-		return result
+	res := b.String()
+	if !strings.Contains(res, "\n") {
+		return res
 	}
-
-	// Guard continuation lines after hard line breaks so external Markdown viewers
-	// do not misinterpret them as block-level syntax (e.g. "- dialogue").
-	lines := strings.Split(result, "\n")
+	lines := strings.Split(res, "\n")
 	for i := 1; i < len(lines); i++ {
 		lines[i] = guardBlockStart(lines[i])
 	}
@@ -118,87 +117,102 @@ func InlineMD(runs []Run) string {
 }
 
 func formatTableCell(runs []Run) string {
-	cell := strings.ReplaceAll(InlineMD(runs), "\\\n", " ")
-	return strings.ReplaceAll(cell, "|", `\|`)
+	return strings.ReplaceAll(strings.ReplaceAll(InlineMD(runs), "\\\n", " "), "|", `\|`)
 }
 
 // WriteBlocks serializes Blocks into Markdown, grouping adjacent blocks with the same Wrap into one ::: fence.
-func WriteBlocks(builder *strings.Builder, blocks []Block) {
+func WriteBlocks(b *strings.Builder, blocks []Block) {
 	currentWrap := ""
 	var prevKind BlockKind
+	prevOrdered := false
+	olNum := 0
 
 	for _, block := range blocks {
 		if block.Wrap != currentWrap {
 			if currentWrap != "" {
-				builder.WriteString(":::\n\n")
+				b.WriteString(":::\n\n")
 			}
 			if block.Wrap != "" {
-				fmt.Fprintf(builder, "::: %s\n\n", block.Wrap)
+				fmt.Fprintf(b, "::: %s\n\n", block.Wrap)
 			}
 			currentWrap = block.Wrap
 			prevKind = ""
+			olNum = 0
 		}
 
-		// Add a blank line after a list ends before a non-list block.
-		if prevKind == KindListItem && block.Kind != KindListItem {
-			builder.WriteByte('\n')
+		// Separate a list from a following non-list block or an opposite-ordered list.
+		if prevKind == KindListItem && (block.Kind != KindListItem || block.Ordered != prevOrdered) {
+			b.WriteByte('\n')
+			olNum = 0
 		}
 
 		switch block.Kind {
 		case KindHeading:
-			var noteRuns []Run
-			for _, run := range block.Runs {
-				if run.Note != "" {
-					noteRuns = append(noteRuns, run)
+			var notes []Run
+			for _, r := range block.Runs {
+				if r.Note != "" {
+					notes = append(notes, r)
 				}
 			}
-			hashes := strings.Repeat("#", block.Level)
-			fmt.Fprintf(builder, "%s %s%s\n\n", hashes, EscapeText(PlainText(block.Runs)), InlineMD(noteRuns))
+			fmt.Fprintf(b, "%s %s%s\n\n", strings.Repeat("#", block.Level), EscapeText(PlainText(block.Runs)), InlineMD(notes))
 
 		case KindParagraph:
-			builder.WriteString(guardBlockStart(InlineMD(block.Runs)))
-			builder.WriteString("\n\n")
+			b.WriteString(guardBlockStart(InlineMD(block.Runs)) + "\n\n")
 
 		case KindListItem:
-			builder.WriteString("- ")
-			builder.WriteString(InlineMD(block.Runs))
-			builder.WriteByte('\n')
+			if block.Ordered {
+				olNum++
+				fmt.Fprintf(b, "%d. %s\n", olNum, InlineMD(block.Runs))
+			} else {
+				b.WriteString("- " + InlineMD(block.Runs) + "\n")
+			}
+
+		case KindCode:
+			code := ""
+			if len(block.Runs) > 0 {
+				code = block.Runs[0].Text
+			}
+			fence := "```"
+			for strings.Contains(code, fence) {
+				fence += "`"
+			}
+			fmt.Fprintf(b, "%s\n%s\n%s\n\n", fence, code, fence)
 
 		case KindBreak:
-			builder.WriteString("* * *\n\n")
+			b.WriteString("* * *\n\n")
 
 		case KindPage:
-			builder.WriteString("---\n\n")
+			b.WriteString("---\n\n")
 
 		case KindImage:
-			fmt.Fprintf(builder, "![](%s)\n\n", block.Src)
+			fmt.Fprintf(b, "![%s](%s)\n\n", escapeAlt(block.Alt), block.Src)
 
 		case KindTable:
 			for rowIdx, row := range block.Rows {
-				builder.WriteString("| ")
+				b.WriteString("| ")
 				for colIdx, cell := range row {
 					if colIdx > 0 {
-						builder.WriteString(" | ")
+						b.WriteString(" | ")
 					}
-					builder.WriteString(formatTableCell(cell))
+					b.WriteString(formatTableCell(cell))
 				}
-				builder.WriteString(" |\n")
-
+				b.WriteString(" |\n")
 				if block.Header && rowIdx == 0 && len(row) > 0 {
-					builder.WriteByte('|')
+					b.WriteByte('|')
 					for range len(row) {
-						builder.WriteString(" --- |")
+						b.WriteString(" --- |")
 					}
-					builder.WriteByte('\n')
+					b.WriteByte('\n')
 				}
 			}
-			builder.WriteByte('\n')
+			b.WriteByte('\n')
 		}
 
 		prevKind = block.Kind
+		prevOrdered = block.Ordered
 	}
 
 	if currentWrap != "" {
-		builder.WriteString(":::\n\n")
+		b.WriteString(":::\n\n")
 	}
 }

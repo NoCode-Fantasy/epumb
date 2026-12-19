@@ -16,6 +16,27 @@ type tocEntry struct {
 	level       int // 1: part; subsequent level-2 entries nest beneath it
 }
 
+var tocTitlesByLang = map[string]string{
+	"en": "Contents",
+	"tr": "İçindekiler",
+	"de": "Inhalt",
+	"fr": "Sommaire",
+	"es": "Índice",
+	"it": "Indice",
+	"pt": "Sumário",
+	"nl": "Inhoud",
+	"pl": "Spis treści",
+	"ru": "Содержание",
+}
+
+func tocTitleForLang(lang string) string {
+	primary, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(lang)), "-")
+	if title := tocTitlesByLang[primary]; title != "" {
+		return title
+	}
+	return "Contents"
+}
+
 // buildTOCEntries creates the flat TOC list starting with the book title followed by titled chapters.
 func buildTOCEntries(title, firstPageHref string, chapters []*chapter) []tocEntry {
 	entries := []tocEntry{{title: title, href: firstPageHref}}

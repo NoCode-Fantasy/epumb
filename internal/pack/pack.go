@@ -205,10 +205,7 @@ func Pack(inputPath, outputPath string, opt Options) (*Report, error) {
 	}
 
 	tocEntries := buildTOCEntries(title, firstPageHref, chapters)
-	tocHeading := "Contents"
-	if strings.HasPrefix(lang, "tr") {
-		tocHeading = "İçindekiler"
-	}
+	tocHeading := tocTitleForLang(lang)
 
 	opf.addXHTMLToSpine("nav", "toc.xhtml", renderNavXHTML(tocHeading, tocEntries), tocHeading, "nav")
 

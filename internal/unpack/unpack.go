@@ -139,7 +139,7 @@ func Unpack(inputPath, outputDir string, opt Options) (*Report, error) {
 		coverName = u.registerArchiveImage(book.Cover)
 	}
 
-	mainBlocks, removedBlocks, removedNames := u.extractSections(docs, coverName)
+	mainBlocks, removedBlocks, removedNames := u.extractSections(docs, &coverName)
 
 	PromoteBackMatter(mainBlocks, book.MetaValue("language"))
 	if book.MetaValue("title") == "" {
@@ -200,16 +200,25 @@ func (u *unpacker) loadDocuments() (map[string]*html.Node, error) {
 	return docs, nil
 }
 
+func isLikelyCoverPage(filePath, imgSrc string) bool {
+	for _, s := range []string{strings.ToLower(path.Base(filePath)), strings.ToLower(path.Base(imgSrc))} {
+		if strings.Contains(s, "cover") || strings.Contains(s, "kapak") || strings.Contains(s, "titlepage") {
+			return true
+		}
+	}
+	return false
+}
+
 // extractSections converts each spine document's <body> into main content or removed.md boilerplate.
-func (u *unpacker) extractSections(docs map[string]*html.Node, coverName string) (mainBlocks, removedBlocks []markdown.Block, removedNames []string) {
+func (u *unpacker) extractSections(docs map[string]*html.Node, coverName *string) (mainBlocks, removedBlocks []markdown.Block, removedNames []string) {
 	prevWasShort := false
+	firstContentSeen := false
 
 	for _, filePath := range u.book.Spine {
 		doc := docs[filePath]
 		if doc == nil {
 			continue
 		}
-
 		bodyNode := findElement(doc, "body")
 		if bodyNode == nil {
 			continue
@@ -218,9 +227,18 @@ func (u *unpacker) extractSections(docs map[string]*html.Node, coverName string)
 		w := &walker{unpacker: u, file: filePath}
 		w.Block(bodyNode, walkContext{style: Style{Size: 1}})
 
+		// Promote a non-manifest opening cover page (e.g. cover.xhtml or Calibre titlepage.xhtml with 1 image).
+		if !firstContentSeen && *coverName == "" && len(w.blocks) == 1 && w.blocks[0].Kind == markdown.KindImage &&
+			isLikelyCoverPage(filePath, w.blocks[0].Src) {
+			*coverName = w.blocks[0].Src
+			firstContentSeen = true
+			continue
+		}
+		firstContentSeen = firstContentSeen || len(w.blocks) > 0
+
 		// Strip duplicate cover image blocks from the text flow.
 		blocks := slices.DeleteFunc(w.blocks, func(b markdown.Block) bool {
-			return coverName != "" && b.Kind == markdown.KindImage && b.Src == coverName
+			return *coverName != "" && b.Kind == markdown.KindImage && b.Src == *coverName
 		})
 		blocks = dropEdgeBreaks(blocks)
 		if len(blocks) == 0 {

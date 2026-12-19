@@ -87,17 +87,19 @@ EPUB only permits `Store` (uncompressed) and `Deflate` compression methods. `epu
 | `### Heading` | Subheading |
 | Blank line | Paragraph break |
 | Trailing `\` | Hard line break inside a paragraph (`<br/>`) |
-| `_italic_`, `**bold**` | Italic and bold inline formatting |
+| `_italic_`, `**bold**` / `__bold__` | Italic and bold inline formatting |
+| `` `code` `` | Inline code (`<code>`) |
 | `<u>`, `<sup>`, `<sub>` | Underline, superscript, and subscript |
 | `* * *` | Scene break |
 | `---` (in body) | Explicit page / chapter file split |
 | `::: epigraph` ... `:::` | Fenced block container (also supports `quote`, `center`, `right`) |
-| `![](images/x.jpg)` | Image (standalone or inline) |
-| `text[^1]` and `[^1]: note` | Footnote reference and definition |
-| `- item` | Unordered list item |
-| `\| a \| b \|` | Table row |
+| ```` ``` ```` ... ```` ``` ```` | Preformatted / code block (`<pre><code>`) |
+| `![alt](images/x.jpg)` | Image with optional `alt` text (standalone or inline) |
+| `text[^1]` and `[^1]: note` | Footnote reference and definition (supports multi-line / indented paragraphs) |
+| `- item` / `1. item` | Unordered (`<ul>`) and ordered (`<ol>`) list items |
+| `\| a \| b \|` | Table row (supports GFM `\| --- \|` header rows and escaped `\\|`) |
 
-Literal `*`, `_`, `\`, `<tag`-like sequences, and `[^` / `![` markers in plain text are automatically escaped with `\`.
+Literal `*`, `_`, `` ` ``, `\`, `<tag`-like sequences, and `[^` / `![` markers in plain text are automatically escaped with `\`.
 
 
 ## Project Structure

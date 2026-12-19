@@ -14,7 +14,7 @@ p { margin: 0; text-indent: 1.3em; }
 h1, h2, h3 { text-align: center; text-indent: 0; page-break-after: avoid; }
 h1 { margin: 3em 0 2em; }
 h2 { margin: 2em 0 1.5em; }
-h1 + p, h2 + p, h3 + p, .break + p, .img + p, div + p, li p { text-indent: 0; }
+h1 + p, h2 + p, h3 + p, .break + p, .img + p, div + p, pre + p, li p { text-indent: 0; }
 .break { text-align: center; text-indent: 0; margin: 1.2em 0; }
 .img { text-align: center; text-indent: 0; margin: 0.8em 0; }
 img { max-width: 100%; max-height: 100%; }
@@ -23,6 +23,8 @@ img { max-width: 100%; max-height: 100%; }
 .center, .right { margin: 1em 0; }
 .center, .center p { text-align: center; text-indent: 0; }
 .right, .right p { text-align: right; text-indent: 0; }
+pre { margin: 1em 0; white-space: pre-wrap; font-family: monospace; font-size: 0.9em; }
+code { font-family: monospace; }
 table { margin: 1em auto; border-collapse: collapse; }
 td, th { border: 1px solid; padding: 0.2em 0.5em; }
 .cover { text-align: center; margin: 0; }
@@ -30,71 +32,53 @@ nav ol { list-style: none; }
 .footnote { font-size: 0.85em; margin-top: 1em; }
 `
 
-// lighterWeights are name fragments of weights other than Regular/Bold. They are still mapped
-// onto the "normal"/"bold" slots (the book uses a single family), but lose against a plain
-// Regular/Bold file competing for the same slot.
-var lighterWeights = []string{
-	"thin", "hairline", "extralight", "ultralight", "light", "medium",
-	"semibold", "demibold", "extrabold", "ultrabold", "black", "heavy",
-}
-
-// styleSuffixes are stripped from the end of a font filename stem to infer its family prefix.
-var styleSuffixes = []string{
-	"bolditalic", "boldoblique", "boldit",
-	"semibold", "demibold", "extrabold", "ultrabold", "extralight", "ultralight", "hairline",
-	"regular", "normal", "roman", "italic", "oblique",
-	"medium", "light", "thin", "heavy", "black", "bold",
-}
-
-var nonBodyFamilyHints = []string{
-	"mono", "code", "courier", "consolas", "display", "decor", "ornament", "symbol", "emoji", "icon",
-}
+var (
+	lighterWeights = []string{
+		"thin", "hairline", "extralight", "ultralight", "light", "medium",
+		"semibold", "demibold", "extrabold", "ultrabold", "black", "heavy",
+	}
+	styleSuffixes = []string{
+		"bolditalic", "boldoblique", "boldit", "semibold", "demibold", "extrabold", "ultrabold",
+		"extralight", "ultralight", "hairline", "regular", "normal", "roman", "italic", "oblique",
+		"medium", "light", "thin", "heavy", "black", "bold",
+	}
+	nonBodyHints = []string{"mono", "code", "courier", "consolas", "display", "decor", "ornament", "symbol", "emoji", "icon"}
+)
 
 // discoverFonts lists supported font files under fonts/ and rejects filenames with unsafe characters.
 func discoverFonts(inputFS fs.FS) ([]string, error) {
-	dirEntries, err := fs.ReadDir(inputFS, "fonts")
+	entries, err := fs.ReadDir(inputFS, "fonts")
 	if err != nil {
 		return nil, nil
 	}
-
-	var fontFiles []string
-	for _, entry := range dirEntries {
-		if entry.IsDir() {
+	var out []string
+	for _, e := range entries {
+		ext := path.Ext(e.Name())
+		if e.IsDir() || epub.FontTypes[strings.ToLower(ext)] == "" {
 			continue
 		}
-		ext := path.Ext(entry.Name())
-		if epub.FontTypes[strings.ToLower(ext)] == "" {
-			continue
+		if epub.SafeName(strings.TrimSuffix(e.Name(), ext))+ext != e.Name() {
+			return nil, fmt.Errorf("font filename contains spaces or special characters: %s", e.Name())
 		}
-		stem := strings.TrimSuffix(entry.Name(), ext)
-		if epub.SafeName(stem)+ext != entry.Name() {
-			return nil, fmt.Errorf("font filename contains spaces or special characters: %s", entry.Name())
-		}
-		fontFiles = append(fontFiles, entry.Name())
+		out = append(out, e.Name())
 	}
-	return fontFiles, nil
+	return out, nil
 }
 
-// fontFamily extracts a normalized family key from a font filename (e.g. "Literata-BoldIt.ttf" -> "literata").
 func fontFamily(filename string) string {
-	stem := strings.ToLower(strings.TrimSuffix(filename, path.Ext(filename)))
-	stem = strings.TrimRight(stem, "-_")
-
-	changed := true
-	for changed {
+	stem := strings.TrimRight(strings.ToLower(strings.TrimSuffix(filename, path.Ext(filename))), "-_")
+	for changed := true; changed; {
 		changed = false
 		if strings.HasSuffix(stem, "-it") || strings.HasSuffix(stem, "_it") {
 			if next := strings.TrimRight(stem[:len(stem)-3], "-_"); next != "" {
-				stem = next
-				changed = true
+				stem, changed = next, true
 				continue
 			}
 		}
-		for _, suffix := range styleSuffixes {
-			if strings.HasSuffix(stem, suffix) {
-				if next := strings.TrimRight(stem[:len(stem)-len(suffix)], "-_"); next != "" {
-					stem = next
-					changed = true
+		for _, suf := range styleSuffixes {
+			if strings.HasSuffix(stem, suf) {
+				if next := strings.TrimRight(stem[:len(stem)-len(suf)], "-_"); next != "" {
+					stem, changed = next, true
 					break
 				}
 			}
@@ -103,131 +87,90 @@ func fontFamily(filename string) string {
 	return stem
 }
 
-func isBodyFontFamily(family string) bool {
-	for _, hint := range nonBodyFamilyHints {
-		if strings.Contains(family, hint) {
-			return false
-		}
-	}
-	return true
-}
-
-// fontVariant infers the CSS weight and style of a font from its filename. rank orders files that
-// compete for the same weight/style slot (lower wins): "Regular" beats "Light"/"Medium".
 func fontVariant(filename string) (weight, style string, rank int) {
 	stem := strings.ToLower(strings.TrimSuffix(filename, path.Ext(filename)))
 	weight, style = "normal", "normal"
-
 	if strings.Contains(stem, "bold") {
 		weight = "bold"
 	}
 	if strings.Contains(stem, "italic") || strings.Contains(stem, "oblique") || strings.HasSuffix(stem, "it") {
 		style = "italic"
 	}
-	for _, name := range lighterWeights {
-		if strings.Contains(stem, name) {
-			rank = 1
-			break
+	for _, w := range lighterWeights {
+		if strings.Contains(stem, w) {
+			return weight, style, 1
 		}
 	}
-	return weight, style, rank
+	return weight, style, 0
 }
 
-// fontCSS selects the primary body font family (when multiple families exist in fonts/), picks one
-// font file per weight/style slot within that family, and generates @font-face rules for them.
+// fontCSS picks the primary body font family, selects one font file per weight/style slot, and returns @font-face CSS.
 func (p *Packer) fontCSS(fontFiles []string) (css string, used []string) {
 	if len(fontFiles) == 0 {
 		return "", nil
 	}
+	type slot struct{ weight, style string }
+	fams := make([]string, len(fontFiles))
+	slots := make([]slot, len(fontFiles))
+	ranks := make([]int, len(fontFiles))
 
-	type variant struct{ weight, style string }
-	type parsedFont struct {
-		family string
-		slot   variant
-		rank   int
-	}
-	type familyStats struct {
-		slots          map[variant]bool
-		hasTrueRegular bool
-		isBody         bool
-		firstIdx       int
-	}
-
-	parsed := make([]parsedFont, len(fontFiles))
-	families := map[string]*familyStats{}
-
-	for i, filename := range fontFiles {
-		fam := fontFamily(filename)
-		weight, style, rank := fontVariant(filename)
-		slot := variant{weight, style}
-		parsed[i] = parsedFont{family: fam, slot: slot, rank: rank}
-
-		st := families[fam]
-		if st == nil {
-			st = &familyStats{
-				slots:    map[variant]bool{},
-				isBody:   isBodyFontFamily(fam),
-				firstIdx: i,
+	famScore := map[string]int{}
+	famSlots := map[string]map[slot]bool{}
+	for i, name := range fontFiles {
+		fam := fontFamily(name)
+		w, s, r := fontVariant(name)
+		fams[i], slots[i], ranks[i] = fam, slot{w, s}, r
+		if famSlots[fam] == nil {
+			famSlots[fam] = map[slot]bool{}
+			famScore[fam] = 1000 - i // tie-break by first seen
+			for _, h := range nonBodyHints {
+				if strings.Contains(fam, h) {
+					famScore[fam] -= 10000
+					break
+				}
 			}
-			families[fam] = st
 		}
-		st.slots[slot] = true
-		if weight == "normal" && style == "normal" && rank == 0 {
-			st.hasTrueRegular = true
+		if !famSlots[fam][slots[i]] {
+			famSlots[fam][slots[i]] = true
+			famScore[fam] += 100
 		}
-	}
-
-	// Pick the best family for body text: prefer body-suitable families covering the most weight/style slots.
-	chosenFamily := ""
-	betterFamily := func(a, b string) bool {
-		sa, sb := families[a], families[b]
-		if sa.isBody != sb.isBody {
-			return sa.isBody
-		}
-		if len(sa.slots) != len(sb.slots) {
-			return len(sa.slots) > len(sb.slots)
-		}
-		if sa.hasTrueRegular != sb.hasTrueRegular {
-			return sa.hasTrueRegular
-		}
-		return sa.firstIdx < sb.firstIdx
-	}
-	for fam := range families {
-		if chosenFamily == "" || betterFamily(fam, chosenFamily) {
-			chosenFamily = fam
+		if w == "normal" && s == "normal" && r == 0 {
+			famScore[fam] += 10
 		}
 	}
 
-	best := map[variant]int{}
-	bestRank := map[variant]int{}
-	for i, f := range parsed {
-		if f.family != chosenFamily {
+	chosen := fams[0]
+	for _, fam := range fams[1:] {
+		if famScore[fam] > famScore[chosen] {
+			chosen = fam
+		}
+	}
+
+	best := map[slot]int{}
+	for i, sl := range slots {
+		if fams[i] == chosen {
+			if prev, ok := best[sl]; !ok || ranks[i] < ranks[prev] {
+				best[sl] = i
+			}
+		}
+	}
+
+	var b strings.Builder
+	for i, name := range fontFiles {
+		if fams[i] != chosen {
+			p.warn("fonts/%s skipped: belongs to secondary font family (using %q family for body text)", name, chosen)
 			continue
 		}
-		if _, taken := best[f.slot]; !taken || f.rank < bestRank[f.slot] {
-			best[f.slot], bestRank[f.slot] = i, f.rank
-		}
-	}
-
-	var builder strings.Builder
-	for i, filename := range fontFiles {
-		f := parsed[i]
-		if f.family != chosenFamily {
-			p.warn("fonts/%s skipped: belongs to secondary font family (using %q family for body text)", filename, chosenFamily)
+		if best[slots[i]] != i {
+			p.warn("fonts/%s skipped: another font with the same weight/style is preferred (fonts/%s)", name, fontFiles[best[slots[i]]])
 			continue
 		}
-		if best[f.slot] != i {
-			p.warn("fonts/%s skipped: another font with the same weight/style is preferred (fonts/%s)", filename, fontFiles[best[f.slot]])
-			continue
-		}
-		used = append(used, filename)
-		fmt.Fprintf(&builder,
-			"@font-face { font-family: \"book\"; font-weight: %s; font-style: %s; src: url(\"../fonts/%s\"); }\n",
-			f.slot.weight, f.slot.style, filename)
+		used = append(used, name)
+		fmt.Fprintf(&b, "@font-face { font-family: \"book\"; font-weight: %s; font-style: %s; src: url(\"../fonts/%s\"); }\n",
+			slots[i].weight, slots[i].style, name)
 	}
-
-	if builder.Len() > 0 {
-		builder.WriteString("body { font-family: \"book\", serif; }\n")
+	if b.Len() > 0 {
+		b.WriteString("body { font-family: \"book\", serif; }\n")
 	}
-	return builder.String(), used
+	return b.String(), used
 }

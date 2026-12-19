@@ -12,9 +12,9 @@ import (
 )
 
 func escapeXML(s string) string {
-	var builder strings.Builder
-	xml.EscapeText(&builder, []byte(s))
-	return builder.String()
+	var b strings.Builder
+	xml.EscapeText(&b, []byte(s))
+	return b.String()
 }
 
 type chapter struct {
@@ -51,23 +51,20 @@ func (p *Packer) warn(format string, args ...any) {
 	p.doc.Warn = append(p.doc.Warn, fmt.Sprintf(format, args...))
 }
 
-// registerImage assigns a unique EPUB path under images/ for a source image path.
 func (p *Packer) registerImage(src string) string {
 	if existing, ok := p.names[src]; ok {
 		return existing
 	}
-
 	ext := path.Ext(src)
 	stem := strings.TrimSuffix(path.Base(src), ext)
 	outName := "images/" + epub.UniqueName(p.usedNames, stem, strings.ToLower(ext))
-
 	p.names[src] = outName
 	p.images = append(p.images, src)
 	return outName
 }
 
-func (p *Packer) imgTag(src string) string {
-	return fmt.Sprintf(`<img src="../%s" alt=""/>`, escapeXML(p.registerImage(src)))
+func (p *Packer) imgTag(src, alt string) string {
+	return fmt.Sprintf(`<img src="../%s" alt="%s"/>`, escapeXML(p.registerImage(src)), escapeXML(alt))
 }
 
 func (p *Packer) noteIndex(id string) int {
@@ -79,74 +76,61 @@ func (p *Packer) noteIndex(id string) int {
 
 // inlineXHTML renders Runs into XHTML inline markup and tracks footnotes referenced by chapter ch.
 func (p *Packer) inlineXHTML(runs []markdown.Run, ch *chapter) string {
-	var builder strings.Builder
-
-	for _, run := range runs {
+	var b strings.Builder
+	for _, r := range runs {
 		switch {
-		case run.Img != "":
-			builder.WriteString(p.imgTag(run.Img))
+		case r.Img != "":
+			b.WriteString(p.imgTag(r.Img, r.Alt))
 
-		case run.Note != "":
-			if _, ok := p.doc.Notes[run.Note]; !ok {
-				p.warn("undefined footnote: [^%s]", run.Note)
+		case r.Note != "":
+			if _, ok := p.doc.Notes[r.Note]; !ok {
+				p.warn("undefined footnote: [^%s]", r.Note)
 				continue
 			}
-
-			num := p.noteIndex(run.Note)
-			if !slices.Contains(ch.notes, run.Note) {
-				ch.notes = append(ch.notes, run.Note)
+			num := p.noteIndex(r.Note)
+			if !slices.Contains(ch.notes, r.Note) {
+				ch.notes = append(ch.notes, r.Note)
 			}
-
-			// Assign backlink id="refN" only on the first reference to this note in the chapter.
 			refIDAttr := ""
-			seenKey := ch.file + "/" + run.Note
-			if !p.refSeen[seenKey] {
-				p.refSeen[seenKey] = true
+			if key := ch.file + "/" + r.Note; !p.refSeen[key] {
+				p.refSeen[key] = true
 				refIDAttr = fmt.Sprintf(` id="ref%d"`, num)
 			}
-			fmt.Fprintf(&builder, `<sup><a epub:type="noteref"%s href="#fn%d">%s</a></sup>`, refIDAttr, num, escapeXML(run.Note))
+			fmt.Fprintf(&b, `<sup><a epub:type="noteref"%s href="#fn%d">%s</a></sup>`, refIDAttr, num, escapeXML(r.Note))
 
-		case run.Text == "\n":
-			builder.WriteString("<br/>")
+		case r.Text == "\n":
+			b.WriteString("<br/>")
+
+		case r.Code:
+			b.WriteString("<code>")
+			xml.EscapeText(&b, []byte(r.Text))
+			b.WriteString("</code>")
 
 		default:
-			if run.Sup {
-				builder.WriteString("<sup>")
+			tags := [...]struct {
+				on  bool
+				tag string
+			}{
+				{r.Sup, "sup"},
+				{r.Sub, "sub"},
+				{r.U, "u"},
+				{r.B, "strong"},
+				{r.I, "em"},
 			}
-			if run.Sub {
-				builder.WriteString("<sub>")
+			for _, t := range tags {
+				if t.on {
+					b.WriteString("<" + t.tag + ">")
+				}
 			}
-			if run.U {
-				builder.WriteString("<u>")
-			}
-			if run.B {
-				builder.WriteString("<strong>")
-			}
-			if run.I {
-				builder.WriteString("<em>")
-			}
-
-			xml.EscapeText(&builder, []byte(run.Text))
-
-			if run.I {
-				builder.WriteString("</em>")
-			}
-			if run.B {
-				builder.WriteString("</strong>")
-			}
-			if run.U {
-				builder.WriteString("</u>")
-			}
-			if run.Sub {
-				builder.WriteString("</sub>")
-			}
-			if run.Sup {
-				builder.WriteString("</sup>")
+			xml.EscapeText(&b, []byte(r.Text))
+			for i := len(tags) - 1; i >= 0; i-- {
+				if tags[i].on {
+					b.WriteString("</" + tags[i].tag + ">")
+				}
 			}
 		}
 	}
-
-	return builder.String()
+	return b.String()
 }
 
 // Chapters splits document blocks into separate XHTML chapter files at #, ##, and --- boundaries.
@@ -154,15 +138,14 @@ func (p *Packer) Chapters() []*chapter {
 	var result []*chapter
 	var cur *chapter
 	currentWrap := ""
-	inList := false
+	listTag := "" // "", "ul", or "ol"
 
 	closeList := func() {
-		if inList {
-			cur.body.WriteString("</ul>\n")
-			inList = false
+		if listTag != "" {
+			cur.body.WriteString("</" + listTag + ">\n")
+			listTag = ""
 		}
 	}
-
 	closeContainers := func() {
 		closeList()
 		if currentWrap != "" {
@@ -170,11 +153,9 @@ func (p *Packer) Chapters() []*chapter {
 			currentWrap = ""
 		}
 	}
-
 	startChapter := func() {
 		if cur != nil {
 			closeContainers()
-			// Reuse an empty chapter buffer instead of creating an empty XHTML file.
 			if cur.body.Len() == 0 {
 				return
 			}
@@ -196,7 +177,15 @@ func (p *Packer) Chapters() []*chapter {
 			block.Wrap = ""
 		}
 
-		if block.Kind != markdown.KindListItem || block.Wrap != currentWrap {
+		wantList := ""
+		if block.Kind == markdown.KindListItem {
+			if block.Ordered {
+				wantList = "ol"
+			} else {
+				wantList = "ul"
+			}
+		}
+		if wantList != listTag || block.Wrap != currentWrap {
 			closeList()
 		}
 		if block.Wrap != currentWrap {
@@ -207,7 +196,7 @@ func (p *Packer) Chapters() []*chapter {
 			}
 		}
 
-		p.writeBlock(cur, block, &inList)
+		p.writeBlock(cur, block, wantList, &listTag)
 	}
 
 	if cur != nil {
@@ -217,33 +206,28 @@ func (p *Packer) Chapters() []*chapter {
 		}
 	}
 
-	// Append footnote definitions referenced in each chapter (index loop because notes can reference other notes).
 	for _, ch := range result {
 		for i := 0; i < len(ch.notes); i++ {
 			id := ch.notes[i]
 			num := p.noteIndex(id)
-			noteBody := p.inlineXHTML(p.doc.Notes[id], ch)
 			fmt.Fprintf(&ch.body,
 				"<aside epub:type=\"footnote\" class=\"footnote\" id=\"fn%d\"><p><a href=\"#ref%d\">%s</a>. %s</p></aside>\n",
-				num, num, escapeXML(id), noteBody)
+				num, num, escapeXML(id), p.inlineXHTML(p.doc.Notes[id], ch))
 		}
 	}
-
 	for id := range p.doc.Notes {
 		if p.noteNum[id] == 0 {
 			p.warn("unused footnote skipped: [^%s]", id)
 		}
 	}
-
 	return result
 }
 
-func (p *Packer) writeBlock(ch *chapter, block markdown.Block, inList *bool) {
+func (p *Packer) writeBlock(ch *chapter, block markdown.Block, wantList string, listTag *string) {
 	switch block.Kind {
 	case markdown.KindHeading:
 		if block.Level <= 2 && ch.title == "" {
-			ch.title = markdown.PlainText(block.Runs)
-			ch.level = block.Level
+			ch.title, ch.level = markdown.PlainText(block.Runs), block.Level
 		}
 		fmt.Fprintf(&ch.body, "<h%d>%s</h%d>\n", block.Level, p.inlineXHTML(block.Runs, ch), block.Level)
 
@@ -251,30 +235,35 @@ func (p *Packer) writeBlock(ch *chapter, block markdown.Block, inList *bool) {
 		fmt.Fprintf(&ch.body, "<p>%s</p>\n", p.inlineXHTML(block.Runs, ch))
 
 	case markdown.KindListItem:
-		if !*inList {
-			ch.body.WriteString("<ul>\n")
-			*inList = true
+		if *listTag == "" {
+			ch.body.WriteString("<" + wantList + ">\n")
+			*listTag = wantList
 		}
 		fmt.Fprintf(&ch.body, "<li>%s</li>\n", p.inlineXHTML(block.Runs, ch))
+
+	case markdown.KindCode:
+		code := ""
+		if len(block.Runs) > 0 {
+			code = block.Runs[0].Text
+		}
+		fmt.Fprintf(&ch.body, "<pre><code>%s</code></pre>\n", strings.ReplaceAll(escapeXML(code), "&#xA;", "\n"))
 
 	case markdown.KindBreak:
 		ch.body.WriteString("<p class=\"break\">* * *</p>\n")
 
 	case markdown.KindImage:
-		fmt.Fprintf(&ch.body, "<p class=\"img\">%s</p>\n", p.imgTag(block.Src))
+		fmt.Fprintf(&ch.body, "<p class=\"img\">%s</p>\n", p.imgTag(block.Src, block.Alt))
 
 	case markdown.KindTable:
 		ch.body.WriteString("<table>\n")
 		for rowIdx, row := range block.Rows {
 			ch.body.WriteString("<tr>")
-			cellTag := "td"
+			tag := "td"
 			if block.Header && rowIdx == 0 {
-				cellTag = "th"
+				tag = "th"
 			}
-			for _, cellRuns := range row {
-				ch.body.WriteString("<" + cellTag + ">")
-				ch.body.WriteString(p.inlineXHTML(cellRuns, ch))
-				ch.body.WriteString("</" + cellTag + ">")
+			for _, cell := range row {
+				ch.body.WriteString("<" + tag + ">" + p.inlineXHTML(cell, ch) + "</" + tag + ">")
 			}
 			ch.body.WriteString("</tr>\n")
 		}

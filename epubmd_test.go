@@ -765,3 +765,125 @@ func TestUnpackNoEmptyImagesDirAndNoProseFalsePositive(t *testing.T) {
 		t.Errorf("images/ directory should not be created when 0 images are written")
 	}
 }
+
+func TestOrderedListsCodeAndImageAlt(t *testing.T) {
+	got, _ := unpackBody(t, `<h2>Tech</h2>
+<ol><li>First step</li><li>Second with <code>x := `+"`y`"+`</code></li></ol>
+<ul><li>Bullet</li></ul>
+<p>1. Plain numbered sentence.</p>
+<pre>func main() {
+    println("hi")
+}</pre>
+<p><img src="map.jpg" alt="World [Map]"/></p>`,
+		map[string]string{"O/map.jpg": "imgbytes"})
+
+	for _, want := range []string{
+		"1. First step\n2. Second with `` x := `y` ``\n\n- Bullet\n",
+		`1\. Plain numbered sentence.`,
+		"```\nfunc main() {\n    println(\"hi\")\n}\n```",
+		`![World \[Map\]](images/map.jpg)`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in unpacked Markdown:\n%s", want, got)
+		}
+	}
+
+	dir := t.TempDir()
+	srcDir := filepath.Join(dir, "src")
+	os.MkdirAll(filepath.Join(srcDir, "images"), 0o755)
+	os.WriteFile(filepath.Join(srcDir, "images", "map.jpg"), []byte("imgbytes"), 0o644)
+	os.WriteFile(filepath.Join(srcDir, "book.md"), []byte(got), 0o644)
+
+	outEPUB := filepath.Join(dir, "out.epub")
+	if _, err := pack.Pack(srcDir, outEPUB, pack.Options{}); err != nil {
+		t.Fatal(err)
+	}
+
+	book, err := epub.OpenBook(outEPUB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer book.Close()
+
+	chBytes, err := book.Read("OEBPS/text/ch001.xhtml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	xhtml := string(chBytes)
+	for _, want := range []string{
+		"<ol>\n<li>First step</li>\n<li>Second with <code>x := `y`</code></li>\n</ol>",
+		"<ul>\n<li>Bullet</li>\n</ul>",
+		"<p>1. Plain numbered sentence.</p>",
+		"<pre><code>func main() {\n    println(&#34;hi&#34;)\n}</code></pre>",
+		`<img src="../images/map.jpg" alt="World [Map]"/>`,
+	} {
+		if !strings.Contains(xhtml, want) {
+			t.Errorf("missing %q in packed XHTML:\n%s", want, xhtml)
+		}
+	}
+}
+
+func TestNonManifestCoverDescendantCSSAndI18n(t *testing.T) {
+	dir := t.TempDir()
+	inEPUB := filepath.Join(dir, "de.epub")
+	workDir := filepath.Join(dir, "work")
+	outEPUB := filepath.Join(dir, "out.epub")
+
+	writeTestZip(t, inEPUB, map[string]string{
+		"META-INF/container.xml": `<container><rootfiles><rootfile full-path="O/b.opf"/></rootfiles></container>`,
+		"O/b.opf": `<package><metadata><title>Roman</title><language>de-DE</language></metadata>
+<manifest>
+  <item id="s" href="s.css" media-type="text/css"/>
+  <item id="tp" href="titlepage.xhtml" media-type="application/xhtml+xml"/>
+  <item id="imp" href="impressum.xhtml" media-type="application/xhtml+xml"/>
+  <item id="p1" href="p1.xhtml" media-type="application/xhtml+xml"/>
+  <item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>
+  <item id="ep" href="ep.xhtml" media-type="application/xhtml+xml"/>
+  <item id="img" href="cover.jpg" media-type="image/jpeg"/>
+</manifest>
+<spine><itemref idref="tp"/><itemref idref="imp"/><itemref idref="p1"/><itemref idref="c1"/><itemref idref="ep"/></spine></package>`,
+		"O/s.css":           `.epi p { font-style: italic; margin: 1em 2em }`,
+		"O/titlepage.xhtml": `<html><body><div><svg><image xlink:href="cover.jpg"/></svg></div></body></html>`,
+		"O/impressum.xhtml": `<html><body><p>Impressum &amp; Copyright</p></body></html>`,
+		"O/p1.xhtml":        `<html><body><h1 class="part">Teil I</h1></body></html>`,
+		"O/c1.xhtml":        `<html><body><p style="font-size: x-large">Kapitel 1</p><div class="epi"><p>Motto</p></div><p>Text.</p></body></html>`,
+		"O/ep.xhtml":        `<html><body><h2>Nachwort</h2><p>Ende.</p></body></html>`,
+		"O/cover.jpg":       "jpgbytes",
+	})
+
+	if _, err := unpack.Unpack(inEPUB, workDir, unpack.Options{}); err != nil {
+		t.Fatal(err)
+	}
+
+	md := readTestFile(t, filepath.Join(workDir, "book.md"))
+	for _, want := range []string{
+		"cover: images/cover.jpg\n",
+		"# Teil I\n",
+		"## Kapitel 1\n\n::: epigraph\n\nMotto\n\n:::\n",
+		"# Nachwort\n",
+	} {
+		if !strings.Contains(md, want) {
+			t.Errorf("missing %q in book.md:\n%s", want, md)
+		}
+	}
+	if strings.Contains(md, "Impressum") {
+		t.Errorf("German impressum boilerplate should move to removed.md:\n%s", md)
+	}
+
+	if _, err := pack.Pack(workDir, outEPUB, pack.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := epub.OpenBook(outEPUB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+
+	tocBytes, err := reopened.Read("OEBPS/text/toc.xhtml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(tocBytes), "<h2>Inhalt</h2>") {
+		t.Errorf("expected localized German TOC heading 'Inhalt', got:\n%s", string(tocBytes))
+	}
+}
