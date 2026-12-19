@@ -3,7 +3,6 @@ package markdown
 
 import (
 	"regexp"
-	"strconv"
 	"strings"
 )
 
@@ -36,11 +35,6 @@ var ValidWraps = map[string]bool{
 	WrapRight:    true,
 }
 
-// MetaKeys defines the canonical order of frontmatter metadata fields.
-var MetaKeys = []string{
-	"title", "author", "language", "series", "series_index", "publisher", "identifier",
-}
-
 // Run represents a styled inline text span, line break, inline image, or footnote reference.
 type Run struct {
 	Text              string
@@ -62,28 +56,10 @@ type Block struct {
 
 // Doc is the full parsed representation of a book.md file.
 type Doc struct {
-	Meta   map[string]string
+	Meta   Meta
 	Blocks []Block
 	Notes  map[string][]Run
 	Warn   []string
-}
-
-// Quote wraps a frontmatter metadata value in quotes if it contains special YAML characters.
-func Quote(s string) string {
-	if strings.ContainsAny(s, ":#\"\n") {
-		return strconv.Quote(strings.ReplaceAll(s, "\n", " "))
-	}
-	return s
-}
-
-// Unquote removes surrounding double quotes from a frontmatter metadata value.
-func Unquote(s string) string {
-	if strings.HasPrefix(s, `"`) {
-		if unquoted, err := strconv.Unquote(s); err == nil {
-			return unquoted
-		}
-	}
-	return s
 }
 
 // PlainText extracts unformatted text from runs, collapsing line breaks into spaces.

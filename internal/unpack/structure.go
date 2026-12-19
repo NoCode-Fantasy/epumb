@@ -65,7 +65,7 @@ func textRuneCount(blocks []markdown.Block) int {
 // sectionHeading determines the main heading of a spine file, normalizes heading levels,
 // merges consecutive split headings, and moves the heading to the top when appropriate.
 func (u *unpacker) sectionHeading(blocks []markdown.Block, tocLabel string) []markdown.Block {
-	lang := u.book.Meta["language"]
+	lang := u.book.MetaValue("language")
 	isShortPage := textRuneCount(blocks) < 200
 	firstHeadingIdx := slices.IndexFunc(blocks, func(b markdown.Block) bool { return b.Kind == markdown.KindHeading })
 
@@ -197,7 +197,7 @@ var (
 // nonBookReason returns a short reason if the page looks like front/back boilerplate
 // (TOC, copyright, title page, author bio), or "" if it should be kept.
 func (u *unpacker) nonBookReason(filePath, tocLabel string, blocks []markdown.Block) string {
-	lang := u.book.Meta["language"]
+	lang := u.book.MetaValue("language")
 	baseName := path.Base(filePath)
 	stem := strings.TrimSuffix(baseName, path.Ext(baseName))
 	normalizedStem := foldTR.Replace(lowerForLang(stem, "tr"))
@@ -214,7 +214,7 @@ func (u *unpacker) nonBookReason(filePath, tocLabel string, blocks []markdown.Bl
 		return "heading"
 	}
 
-	if isTitlePage(blocks, u.book.Meta["title"], u.book.Meta["author"], lang) {
+	if isTitlePage(blocks, u.book.MetaValue("title"), strings.Join(u.book.Meta["author"], " "), lang) {
 		return "title page"
 	}
 	return ""

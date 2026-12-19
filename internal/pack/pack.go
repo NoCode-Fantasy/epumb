@@ -140,23 +140,23 @@ func Pack(inputPath, outputPath string, opt Options) (*Report, error) {
 	p := NewPacker(markdown.ParseMD(string(mdBytes)))
 	meta := p.doc.Meta
 
-	title := meta["title"]
+	title := meta.Get("title")
 	if title == "" {
 		return nil, fmt.Errorf("missing title in book.md frontmatter")
 	}
 
-	lang := meta["language"]
+	lang := meta.Get("language")
 	if lang == "" {
 		lang = "und"
 	}
 
-	bookID := meta["identifier"]
+	bookID := meta.Get("identifier")
 	if bookID == "" {
-		bookID = fmt.Sprintf("urn:sha1:%x", sha1.Sum([]byte(title+meta["author"])))
+		bookID = fmt.Sprintf("urn:sha1:%x", sha1.Sum([]byte(title+strings.Join(meta.Values("author"), ", "))))
 	}
 
 	coverOutName := ""
-	if coverSrc := meta["cover"]; coverSrc != "" {
+	if coverSrc := meta.Get("cover"); coverSrc != "" {
 		// Register cover first so it owns "images/cover.*" if filenames collide.
 		coverOutName = p.registerImage(coverSrc)
 	}

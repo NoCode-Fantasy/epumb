@@ -81,7 +81,7 @@ EPUB only permits `Store` (uncompressed) and `Deflate` compression methods. `epu
 
 | Syntax | Meaning |
 |---|---|
-| `---` (top of file) | Frontmatter: `title`, `author`, `language`, `series`, `series_index`, `publisher`, `identifier`, `cover` |
+| `---` (top of file) | YAML frontmatter: `title`, `subtitle`, `author`, `contributor`, `language`, `series`, `series_index`, `publisher`, `date`, `identifier`, `identifiers`, `rights`, `source`, `tags` (list), `description` (supports `\|` multi-line), `cover`, plus preserved custom metadata |
 | `# Heading` | Part heading (and promoted back matter such as Epilogue / Appendix) |
 | `## Heading` | Chapter heading (starts a new XHTML file) |
 | `### Heading` | Subheading |

@@ -433,3 +433,116 @@ func TestPackZipEntriesAreWellFormed(t *testing.T) {
 		t.Errorf("mimetype entry must not carry extra fields, got %d bytes", len(first.Extra))
 	}
 }
+
+func TestMetadataRoundTrip(t *testing.T) {
+	t.Setenv("SOURCE_DATE_EPOCH", "0")
+	dir := t.TempDir()
+	inEPUB := filepath.Join(dir, "in.epub")
+	workDir := filepath.Join(dir, "work")
+	outEPUB := filepath.Join(dir, "out.epub")
+
+	opf := `<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="pub-id">
+<metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">
+  <dc:title id="t1">The Way of Kings</dc:title>
+  <dc:title id="t2">Book One</dc:title>
+  <meta refines="#t2" property="title-type">subtitle</meta>
+  <dc:creator>Brandon Sanderson</dc:creator>
+  <dc:creator>Co-Author</dc:creator>
+  <dc:contributor>Isaac Stewart</dc:contributor>
+  <dc:language>en</dc:language>
+  <dc:publisher>Tor Books</dc:publisher>
+  <dc:date opf:event="modification">2022-01-01</dc:date>
+  <dc:date opf:event="publication">2010-08-31</dc:date>
+  <dc:identifier opf:scheme="ISBN">9780765326355</dc:identifier>
+  <dc:identifier id="pub-id">urn:uuid:11111111-2222-3333-4444-555555555555</dc:identifier>
+  <dc:subject>Fantasy</dc:subject>
+  <dc:subject>Epic Fantasy</dc:subject>
+  <dc:description>&lt;p&gt;Roshar is a world of stone and storms.&lt;/p&gt;&lt;p&gt;Tempests sweep&lt;br/&gt;the rocky terrain.&lt;/p&gt;</dc:description>
+  <dc:rights>Copyright 2010</dc:rights>
+  <dc:source>Print Edition</dc:source>
+  <meta property="belongs-to-collection" id="c1">The Stormlight Archive</meta>
+  <meta refines="#c1" property="collection-type">series</meta>
+  <meta refines="#c1" property="group-position">1</meta>
+  <meta name="calibre:rating" content="10"/>
+  <meta name="calibre:title_sort" content="Way of Kings, The"/>
+  <meta property="schema:accessMode">textual</meta>
+  <meta property="rendition:layout">reflowable</meta>
+  <meta name="Sigil version" content="1.9.0"/>
+  <meta property="dcterms:modified">2020-01-01T00:00:00Z</meta>
+</metadata>
+<manifest><item id="ch" href="ch.xhtml" media-type="application/xhtml+xml"/></manifest>
+<spine><itemref idref="ch"/></spine>
+</package>`
+
+	writeTestZip(t, inEPUB, map[string]string{
+		"META-INF/container.xml": `<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>`,
+		"OEBPS/content.opf":      opf,
+		"OEBPS/ch.xhtml":         `<html><body><h2>Prologue</h2><p>Szeth wore white.</p></body></html>`,
+	})
+
+	if _, err := unpack.Unpack(inEPUB, workDir, unpack.Options{}); err != nil {
+		t.Fatal(err)
+	}
+
+	md := readTestFile(t, filepath.Join(workDir, "book.md"))
+	for _, want := range []string{
+		"title: The Way of Kings\n",
+		"subtitle: Book One\n",
+		"author:\n  - Brandon Sanderson\n  - Co-Author\n",
+		"contributor: Isaac Stewart\n",
+		"series: The Stormlight Archive\n",
+		"series_index: 1\n",
+		"date: 2010-08-31\n",
+		"tags:\n  - Fantasy\n  - Epic Fantasy\n",
+		"description: |\n  Roshar is a world of stone and storms.\n\n  Tempests sweep\n  the rocky terrain.\n",
+		"calibre:rating: 10\n",
+		"schema:accessMode: textual\n",
+	} {
+		if !strings.Contains(md, want) {
+			t.Errorf("missing %q in book.md:\n%s", want, md)
+		}
+	}
+	for _, unwanted := range []string{"Sigil version", "rendition:layout", "dcterms:modified"} {
+		if strings.Contains(md, unwanted) {
+			t.Errorf("internal meta %q should not appear in book.md:\n%s", unwanted, md)
+		}
+	}
+
+	if _, err := pack.Pack(workDir, outEPUB, pack.Options{}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Re-open packed EPUB and verify all metadata survived the full round-trip.
+	reopened, err := epub.OpenBook(outEPUB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+
+	wantMeta := map[string][]string{
+		"title":              {"The Way of Kings"},
+		"subtitle":           {"Book One"},
+		"author":             {"Brandon Sanderson", "Co-Author"},
+		"contributor":        {"Isaac Stewart"},
+		"language":           {"en"},
+		"series":             {"The Stormlight Archive"},
+		"series_index":       {"1"},
+		"publisher":          {"Tor Books"},
+		"date":               {"2010-08-31"},
+		"identifier":         {"urn:uuid:11111111-2222-3333-4444-555555555555"},
+		"identifiers":        {"9780765326355"},
+		"tags":               {"Fantasy", "Epic Fantasy"},
+		"description":        {"Roshar is a world of stone and storms.\n\nTempests sweep\nthe rocky terrain."},
+		"rights":             {"Copyright 2010"},
+		"source":             {"Print Edition"},
+		"calibre:rating":     {"10"},
+		"calibre:title_sort": {"Way of Kings, The"},
+		"schema:accessMode":  {"textual"},
+	}
+	for key, want := range wantMeta {
+		if got := reopened.Meta[key]; !slices.Equal(got, want) {
+			t.Errorf("reopened Meta[%q] = %q, want %q", key, got, want)
+		}
+	}
+}

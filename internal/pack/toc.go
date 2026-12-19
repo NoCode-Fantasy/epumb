@@ -2,8 +2,10 @@
 package pack
 
 import (
+	"epubmd/internal/markdown"
 	"fmt"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -134,20 +136,107 @@ func (b *opfBuilder) addXHTMLToSpine(id, filename, body, pageTitle, props string
 	fmt.Fprintf(&b.spine, "<itemref idref=\"%s\"/>\n", id)
 }
 
-func (b *opfBuilder) renderOPF(bookID, title string, meta map[string]string, coverImgID string) string {
+// standardMetaKeys lists frontmatter keys emitted explicitly as Dublin Core / EPUB 3 elements.
+var standardMetaKeys = map[string]bool{
+	"title": true, "subtitle": true, "author": true, "contributor": true,
+	"language": true, "series": true, "series_index": true, "publisher": true,
+	"date": true, "identifier": true, "identifiers": true, "tags": true,
+	"subject": true, "description": true, "rights": true, "source": true,
+	"type": true, "format": true, "relation": true, "coverage": true,
+	"cover": true, "dcterms:modified": true,
+}
+
+func isEPUB3PropertyKey(key string) bool {
+	for _, prefix := range []string{"dcterms:", "schema:", "marc:", "media:", "onix:"} {
+		if strings.HasPrefix(key, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *opfBuilder) renderOPF(bookID, title string, meta markdown.Meta, coverImgID string) string {
 	var extraMeta strings.Builder
-	for _, field := range [][2]string{{"author", "dc:creator"}, {"publisher", "dc:publisher"}} {
-		if val := meta[field[0]]; val != "" {
-			fmt.Fprintf(&extraMeta, "<%s>%s</%s>\n", field[1], escapeXML(val), field[1])
+
+	if subtitle := meta.Get("subtitle"); subtitle != "" {
+		fmt.Fprintf(&extraMeta, "<dc:title id=\"subtitle\">%s</dc:title>\n", escapeXML(subtitle))
+		extraMeta.WriteString("<meta refines=\"#subtitle\" property=\"title-type\">subtitle</meta>\n")
+	}
+
+	// Emit any additional languages beyond the primary <dc:language>.
+	if langs := meta.Values("language"); len(langs) > 1 {
+		for _, extraLang := range langs[1:] {
+			fmt.Fprintf(&extraMeta, "<dc:language>%s</dc:language>\n", escapeXML(extraLang))
 		}
 	}
-	for _, calibreKey := range []string{"series", "series_index"} {
-		if val := meta[calibreKey]; val != "" {
-			fmt.Fprintf(&extraMeta, "<meta name=\"calibre:%s\" content=\"%s\"/>\n", calibreKey, escapeXML(val))
+
+	// Standard Dublin Core fields (multi-value aware).
+	for _, field := range [][2]string{
+		{"author", "dc:creator"},
+		{"contributor", "dc:contributor"},
+		{"publisher", "dc:publisher"},
+		{"date", "dc:date"},
+		{"tags", "dc:subject"},
+		{"subject", "dc:subject"},
+		{"description", "dc:description"},
+		{"rights", "dc:rights"},
+		{"source", "dc:source"},
+		{"type", "dc:type"},
+		{"format", "dc:format"},
+		{"relation", "dc:relation"},
+		{"coverage", "dc:coverage"},
+	} {
+		for _, val := range meta.Values(field[0]) {
+			if val != "" {
+				fmt.Fprintf(&extraMeta, "<%s>%s</%s>\n", field[1], escapeXML(val), field[1])
+			}
 		}
 	}
+
+	for _, extraID := range meta.Values("identifiers") {
+		if extraID != "" && extraID != bookID {
+			fmt.Fprintf(&extraMeta, "<dc:identifier>%s</dc:identifier>\n", escapeXML(extraID))
+		}
+	}
+
+	// Series metadata: emit both EPUB 3 belongs-to-collection and Calibre compatibility tags.
+	series := meta.Get("series")
+	seriesIndex := meta.Get("series_index")
+	if series != "" {
+		fmt.Fprintf(&extraMeta, "<meta property=\"belongs-to-collection\" id=\"collection\">%s</meta>\n", escapeXML(series))
+		extraMeta.WriteString("<meta refines=\"#collection\" property=\"collection-type\">series</meta>\n")
+		if seriesIndex != "" {
+			fmt.Fprintf(&extraMeta, "<meta refines=\"#collection\" property=\"group-position\">%s</meta>\n", escapeXML(seriesIndex))
+		}
+		fmt.Fprintf(&extraMeta, "<meta name=\"calibre:series\" content=\"%s\"/>\n", escapeXML(series))
+	}
+	if seriesIndex != "" {
+		fmt.Fprintf(&extraMeta, "<meta name=\"calibre:series_index\" content=\"%s\"/>\n", escapeXML(seriesIndex))
+	}
+
 	if coverImgID != "" {
 		fmt.Fprintf(&extraMeta, "<meta name=\"cover\" content=\"%s\"/>\n", coverImgID)
+	}
+
+	// Emit remaining custom/extra metadata keys in sorted order for reproducible output.
+	var customKeys []string
+	for key := range meta {
+		if !standardMetaKeys[key] && len(meta[key]) > 0 {
+			customKeys = append(customKeys, key)
+		}
+	}
+	sort.Strings(customKeys)
+	for _, key := range customKeys {
+		for _, val := range meta[key] {
+			if val == "" {
+				continue
+			}
+			if isEPUB3PropertyKey(key) {
+				fmt.Fprintf(&extraMeta, "<meta property=\"%s\">%s</meta>\n", escapeXML(key), escapeXML(val))
+			} else {
+				fmt.Fprintf(&extraMeta, "<meta name=\"%s\" content=\"%s\"/>\n", escapeXML(key), escapeXML(val))
+			}
+		}
 	}
 
 	return fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>

@@ -190,28 +190,18 @@ func (p *mdParser) addBlock(block Block) {
 
 // ParseMD parses a book.md document (frontmatter, blocks, fenced containers, and footnotes).
 func ParseMD(src string) Doc {
-	p := mdParser{
-		doc: Doc{
-			Meta:  map[string]string{},
-			Notes: map[string][]Run{},
-		},
-		pendingKind: KindParagraph,
-	}
-
 	// Normalize UTF-8 BOM and CRLF line endings.
 	normalized := strings.ReplaceAll(strings.TrimPrefix(src, "\ufeff"), "\r\n", "\n")
 	lines := strings.Split(normalized, "\n")
 
-	lineIdx := 0
+	meta, lineIdx := parseFrontmatter(lines)
 
-	// Parse YAML-like frontmatter if present at top of file.
-	if len(lines) > 0 && lines[0] == "---" {
-		for lineIdx = 1; lineIdx < len(lines) && lines[lineIdx] != "---"; lineIdx++ {
-			if key, val, ok := strings.Cut(lines[lineIdx], ":"); ok {
-				p.doc.Meta[strings.TrimSpace(key)] = Unquote(strings.TrimSpace(val))
-			}
-		}
-		lineIdx++
+	p := mdParser{
+		doc: Doc{
+			Meta:  meta,
+			Notes: map[string][]Run{},
+		},
+		pendingKind: KindParagraph,
 	}
 
 	for ; lineIdx < len(lines); lineIdx++ {

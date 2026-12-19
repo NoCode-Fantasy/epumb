@@ -138,10 +138,10 @@ func Unpack(inputPath, outputDir string, opt Options) (*Report, error) {
 
 	mainBlocks, removedBlocks, removedNames := u.extractSections(docs, coverName)
 
-	PromoteBackMatter(mainBlocks, book.Meta["language"])
-	if book.Meta["title"] == "" {
+	PromoteBackMatter(mainBlocks, book.MetaValue("language"))
+	if book.MetaValue("title") == "" {
 		// Fall back to filename because pack requires a non-empty title.
-		book.Meta["title"] = strings.TrimSuffix(filepath.Base(inputPath), filepath.Ext(inputPath))
+		book.Meta["title"] = []string{strings.TrimSuffix(filepath.Base(inputPath), filepath.Ext(inputPath))}
 	}
 
 	mdText := u.renderBookMarkdown(mainBlocks, coverName)
@@ -249,17 +249,11 @@ func (u *unpacker) extractSections(docs map[string]*html.Node, coverName string)
 
 func (u *unpacker) renderBookMarkdown(mainBlocks []markdown.Block, coverName string) string {
 	var out strings.Builder
-	out.WriteString("---\n")
-
-	for _, key := range markdown.MetaKeys {
-		if val := u.book.Meta[key]; val != "" {
-			fmt.Fprintf(&out, "%s: %s\n", key, markdown.Quote(val))
-		}
-	}
+	meta := markdown.Meta(u.book.Meta).Clone()
 	if coverName != "" {
-		fmt.Fprintf(&out, "cover: %s\n", coverName)
+		meta.Set("cover", coverName)
 	}
-	out.WriteString("---\n\n")
+	markdown.WriteFrontmatter(&out, meta)
 
 	markdown.WriteBlocks(&out, mainBlocks)
 

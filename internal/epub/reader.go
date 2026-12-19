@@ -17,7 +17,7 @@ const maxFileSize = 64 << 20 // 64 MB safety cap per archived entry
 // Book holds the parsed metadata and file references of an opened EPUB archive.
 type Book struct {
 	Files     map[string]*zip.File
-	Meta      map[string]string
+	Meta      map[string][]string
 	Spine     []string
 	CSS       []string
 	Cover     string
@@ -25,6 +25,14 @@ type Book struct {
 	Scrambled map[string]bool   // obfuscated fonts listed in encryption.xml
 	TOC       map[string]string // zip file path -> first NCX label
 	closer    io.Closer
+}
+
+// MetaValue returns the first metadata value for key, or "" if absent.
+func (b *Book) MetaValue(key string) string {
+	if vals := b.Meta[key]; len(vals) > 0 {
+		return vals[0]
+	}
+	return ""
 }
 
 // Close releases the underlying zip archive handle.
@@ -86,7 +94,7 @@ func OpenBook(filePath string) (*Book, error) {
 
 	book := &Book{
 		Files:     make(map[string]*zip.File, len(zipReader.File)),
-		Meta:      map[string]string{},
+		Meta:      map[string][]string{},
 		TOC:       map[string]string{},
 		Scrambled: map[string]bool{},
 		closer:    zipReader,
@@ -179,18 +187,9 @@ func (b *Book) checkEncryption() error {
 // readOPF parses the OPF package metadata, manifest items, and spine reading order.
 func (b *Book) readOPF(opfPath string) (ncxPath string, err error) {
 	var opf struct {
-		Meta struct {
-			Title     []string `xml:"title"`
-			Creator   []string `xml:"creator"`
-			Language  []string `xml:"language"`
-			Publisher []string `xml:"publisher"`
-			ID        []string `xml:"identifier"`
-			Metas     []struct {
-				Name    string `xml:"name,attr"`
-				Content string `xml:"content,attr"`
-			} `xml:"meta"`
-		} `xml:"metadata"`
-		Items []struct {
+		UniqueID string      `xml:"unique-identifier,attr"`
+		Meta     opfMetadata `xml:"metadata"`
+		Items    []struct {
 			ID    string `xml:"id,attr"`
 			Href  string `xml:"href,attr"`
 			Type  string `xml:"media-type,attr"`
@@ -207,23 +206,7 @@ func (b *Book) readOPF(opfPath string) (ncxPath string, err error) {
 		return "", fmt.Errorf("could not read OPF: %w", err)
 	}
 
-	b.Meta["title"] = firstTrimmed(opf.Meta.Title)
-	b.Meta["author"] = strings.Join(opf.Meta.Creator, ", ")
-	b.Meta["language"] = firstTrimmed(opf.Meta.Language)
-	b.Meta["publisher"] = firstTrimmed(opf.Meta.Publisher)
-	b.Meta["identifier"] = firstTrimmed(opf.Meta.ID)
-
-	coverItemID := ""
-	for _, metaTag := range opf.Meta.Metas {
-		switch metaTag.Name {
-		case "cover":
-			coverItemID = metaTag.Content
-		case "calibre:series":
-			b.Meta["series"] = metaTag.Content
-		case "calibre:series_index":
-			b.Meta["series_index"] = metaTag.Content
-		}
-	}
+	coverItemID := b.extractMetadata(opf.Meta, opf.UniqueID)
 
 	hrefByID := make(map[string]string, len(opf.Items))
 	navPath := ""
@@ -287,11 +270,4 @@ func (b *Book) readNCX(ncxPath string) {
 		}
 	}
 	walkNav(toc.Points)
-}
-
-func firstTrimmed(values []string) string {
-	if len(values) == 0 {
-		return ""
-	}
-	return strings.TrimSpace(values[0])
 }
