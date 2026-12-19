@@ -310,11 +310,14 @@ func isIndented(raw string) bool {
 // ParseMD parses a book.md document (frontmatter, blocks, fenced containers, code, lists, tables, and footnotes).
 func ParseMD(src string) Doc {
 	lines := strings.Split(strings.ReplaceAll(strings.TrimPrefix(src, "\ufeff"), "\r\n", "\n"), "\n")
-	meta, lineIdx := parseFrontmatter(lines)
+	meta, lineIdx, closed := parseFrontmatter(lines)
 
 	p := mdParser{
 		doc:         Doc{Meta: meta, Notes: map[string][]Run{}},
 		pendingKind: KindParagraph,
+	}
+	if !closed {
+		p.doc.Warn = append(p.doc.Warn, "frontmatter is missing its closing ---; the rest of the file was read as metadata")
 	}
 
 	for ; lineIdx < len(lines); lineIdx++ {

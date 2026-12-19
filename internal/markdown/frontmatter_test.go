@@ -95,3 +95,13 @@ Text.
 		t.Errorf("description = %q, want %q", doc.Meta.Get("description"), wantDesc)
 	}
 }
+
+func TestUnclosedFrontmatterWarns(t *testing.T) {
+	doc := ParseMD("---\ntitle: T\n\n## Chapter\n\nText\n")
+	if len(doc.Warn) != 1 || !strings.Contains(doc.Warn[0], "closing ---") {
+		t.Errorf("expected a missing-closing-fence warning, got %v", doc.Warn)
+	}
+	if doc := ParseMD("---\ntitle: T\n---\n\n## Chapter\n"); len(doc.Warn) != 0 {
+		t.Errorf("closed frontmatter should not warn, got %v", doc.Warn)
+	}
+}

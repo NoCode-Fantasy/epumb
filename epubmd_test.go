@@ -764,6 +764,37 @@ func TestUnpackNoEmptyImagesDirAndNoProseFalsePositive(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(outDir, "images")); !os.IsNotExist(err) {
 		t.Errorf("images/ directory should not be created when 0 images are written")
 	}
+
+	// removed.md must not link to images that were never extracted.
+	removed := readTestFile(t, filepath.Join(outDir, "removed.md"))
+	if strings.Contains(removed, "images/") || !strings.Contains(removed, "[image]") {
+		t.Errorf("removed.md should use an [image] placeholder, got:\n%s", removed)
+	}
+}
+
+func TestUnpackMapHeadingActions(t *testing.T) {
+	dir := t.TempDir()
+	inPath := filepath.Join(dir, "b.epub")
+	outDir := filepath.Join(dir, "out")
+
+	writeTestZip(t, inPath, map[string]string{
+		"META-INF/container.xml": `<container><rootfiles><rootfile full-path="O/b.opf"/></rootfiles></container>`,
+		"O/b.opf": `<package><metadata><title>T</title><language>en</language></metadata><manifest>
+<item id="a" href="a.html" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="a"/></spine></package>`,
+		"O/a.html": `<html><body><p class="pt">Book One</p><p class="ch">First Chapter</p><p>Some prose.</p>
+<p class="sub">A Subheading</p><p>More prose.</p></body></html>`,
+	})
+	opt := unpack.Options{Map: map[string]string{"pt": "h1", "ch": "h2", "sub": "h3"}}
+	if _, err := unpack.Unpack(inPath, outDir, opt); err != nil {
+		t.Fatal(err)
+	}
+
+	got := readTestFile(t, filepath.Join(outDir, "book.md"))
+	for _, want := range []string{"\n# Book One\n", "\n## First Chapter\n", "\n### A Subheading\n"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
 }
 
 func TestOrderedListsCodeAndImageAlt(t *testing.T) {

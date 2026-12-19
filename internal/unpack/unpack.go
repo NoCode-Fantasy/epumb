@@ -149,7 +149,7 @@ func Unpack(inputPath, outputDir string, opt Options) (*Report, error) {
 
 	mdText, referencedImgs := u.renderBookMarkdown(mainBlocks, coverName)
 	var removedBuf strings.Builder
-	markdown.WriteBlocks(&removedBuf, removedBlocks)
+	markdown.WriteBlocks(&removedBuf, imagesAsText(removedBlocks))
 
 	imageCount, fontCount, err := u.writeOutput(mdPath, mdText, removedBuf.String(), referencedImgs)
 	if err != nil {
@@ -265,6 +265,36 @@ func (u *unpacker) extractSections(docs map[string]*html.Node, coverName *string
 	}
 
 	return mainBlocks, removedBlocks, removedNames
+}
+
+// imagesAsText replaces images with "[image]" placeholders. Images that only appear on removed
+// pages are not extracted, so removed.md must not link to files that do not exist.
+func imagesAsText(blocks []markdown.Block) []markdown.Block {
+	placeholder := func(runs []markdown.Run) {
+		for i, r := range runs {
+			if r.Img != "" {
+				runs[i] = markdown.Run{Text: "[image]"}
+			}
+		}
+	}
+	out := slices.Clone(blocks)
+	for i, b := range out {
+		if b.Kind == markdown.KindImage {
+			out[i] = markdown.Block{Kind: markdown.KindParagraph, Wrap: b.Wrap, Runs: []markdown.Run{{Text: "[image]"}}}
+			continue
+		}
+		b.Runs = slices.Clone(b.Runs)
+		placeholder(b.Runs)
+		for r, row := range b.Rows {
+			for c, cell := range row {
+				cell = slices.Clone(cell)
+				placeholder(cell)
+				b.Rows[r][c] = cell
+			}
+		}
+		out[i] = b
+	}
+	return out
 }
 
 func collectRunsImages(runs []markdown.Run, dst map[string]bool) {

@@ -453,9 +453,12 @@ func (w *walker) walkHeading(node *html.Node, ctx walkContext, level int, classI
 		}
 	}
 	if title := markdown.PlainText(textRuns); title != "" {
-		if strings.Contains(classInfo, "part") || strings.Contains(classInfo, "kisim") {
-			level = -1
-		} else if strings.Contains(classInfo, "chapter") || action != "" {
+		switch {
+		case action == "h1" || strings.Contains(classInfo, "part") || strings.Contains(classInfo, "kisim"):
+			level = -1 // part; sectionHeading turns -1 into "#"
+		case action == "h2" || action == "h3":
+			// level was already set from the action in Block
+		case strings.Contains(classInfo, "chapter") || action != "":
 			level = max(level, 2)
 		}
 		h := markdown.Block{Kind: markdown.KindHeading, Level: level, Runs: textRuns}

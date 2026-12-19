@@ -120,4 +120,5 @@ Literal `*`, `_`, `` ` ``, `\`, `<tag`-like sequences, and `[^` / `![` markers i
 
 - **Intentionally omitted:** original publisher stylesheets, page-number anchors, non-footnote hyperlinks, drop-cap styling, and legacy inline TOC pages.
 - **DRM & obfuscated fonts:** DRM-encrypted EPUBs are rejected. Obfuscated fonts (IDPF / Adobe) cannot be cleanly reused and are skipped during extraction.
+- **Nested lists:** are flattened into a single-level list on unpack; Markdown has no nesting syntax here.
 - **Publisher quirks:** Boilerplate and heading heuristics may occasionally misclassify unusual layouts—always inspect `book.md` and `removed.md` after unpacking.

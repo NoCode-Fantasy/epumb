@@ -87,13 +87,33 @@ func fontFamily(filename string) string {
 	return stem
 }
 
+// hasItalicAbbrev reports whether a font name ends in an "It" abbreviation of "Italic":
+// "-It" / "_It", camelCase "BoldIt", or a weight word followed by "it" ("boldit").
+// A bare trailing "it" is not enough: Merit, Spirit and Fruit are not italic fonts.
+func hasItalicAbbrev(name string) bool {
+	lower := strings.ToLower(name)
+	if strings.HasSuffix(lower, "-it") || strings.HasSuffix(lower, "_it") {
+		return true
+	}
+	if n := len(name); n > 2 && strings.HasSuffix(name, "It") && (name[n-3] < 'A' || name[n-3] > 'Z') {
+		return true
+	}
+	for _, w := range append([]string{"bold", "regular", "book"}, lighterWeights...) {
+		if strings.HasSuffix(lower, w+"it") {
+			return true
+		}
+	}
+	return false
+}
+
 func fontVariant(filename string) (weight, style string, rank int) {
-	stem := strings.ToLower(strings.TrimSuffix(filename, path.Ext(filename)))
+	base := strings.TrimSuffix(filename, path.Ext(filename))
+	stem := strings.ToLower(base)
 	weight, style = "normal", "normal"
 	if strings.Contains(stem, "bold") {
 		weight = "bold"
 	}
-	if strings.Contains(stem, "italic") || strings.Contains(stem, "oblique") || strings.HasSuffix(stem, "it") {
+	if strings.Contains(stem, "italic") || strings.Contains(stem, "oblique") || hasItalicAbbrev(base) {
 		style = "italic"
 	}
 	for _, w := range lighterWeights {

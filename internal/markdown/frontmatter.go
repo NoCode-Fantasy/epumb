@@ -137,10 +137,12 @@ func splitMetaLine(line string) (key, val string, ok bool) {
 	return "", "", false
 }
 
-func parseFrontmatter(lines []string) (Meta, int) {
-	meta := Meta{}
+// parseFrontmatter reads the leading "---" block. It returns the next line index and whether the
+// block was properly closed by a second "---".
+func parseFrontmatter(lines []string) (meta Meta, next int, closed bool) {
+	meta = Meta{}
 	if len(lines) == 0 || lines[0] != "---" {
-		return meta, 0
+		return meta, 0, true
 	}
 	i := 1
 	for i < len(lines) && lines[i] != "---" {
@@ -176,7 +178,7 @@ func parseFrontmatter(lines []string) (Meta, int) {
 			meta.Add(key, Unquote(val))
 		}
 	}
-	return meta, i + 1
+	return meta, i + 1, i < len(lines)
 }
 
 func parseBlockScalar(lines []string, i int, folded bool) (string, int) {

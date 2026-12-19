@@ -55,3 +55,18 @@ func TestDescendantAndChildSelectors(t *testing.T) {
 		t.Error("div.box > p must not match non-direct grandchild")
 	}
 }
+
+func TestImportantFlagIsIgnoredNotBreaking(t *testing.T) {
+	sheet := NewSheet()
+	sheet.Add(`.h { display: none !important } .b { font-weight: 700 ! important } .i { font-style: italic!important }`)
+
+	if !sheet.Compute(Style{Size: 1}, "p", []string{"h"}, "").Hidden {
+		t.Error("display: none !important should hide the element")
+	}
+	if !sheet.Compute(Style{Size: 1}, "p", []string{"b"}, "").Bold {
+		t.Error("font-weight: 700 !important should be bold")
+	}
+	if !sheet.Compute(Style{Size: 1}, "p", []string{"i"}, "").Italic {
+		t.Error("font-style: italic!important should be italic")
+	}
+}

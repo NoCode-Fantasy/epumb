@@ -52,6 +52,9 @@ func parseDeclarations(raw string) declarations {
 	res := declarations{}
 	for part := range strings.SplitSeq(raw, ";") {
 		if prop, val, ok := strings.Cut(part, ":"); ok {
+			if bang := strings.IndexByte(val, '!'); bang >= 0 { // drop "!important"
+				val = val[:bang]
+			}
 			res[strings.ToLower(strings.TrimSpace(prop))] = strings.ToLower(strings.TrimSpace(val))
 		}
 	}
