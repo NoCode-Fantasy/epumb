@@ -99,7 +99,8 @@ func WriteFrontmatter(b *strings.Builder, meta Meta) {
 			fmt.Fprintf(b, "%s: |\n", key)
 			for line := range strings.SplitSeq(vals[0], "\n") {
 				if line != "" {
-					b.WriteString("  " + line)
+					b.WriteString("  ")
+					b.WriteString(line)
 				}
 				b.WriteByte('\n')
 			}

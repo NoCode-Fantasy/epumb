@@ -214,14 +214,17 @@ func WriteBlocks(b *strings.Builder, blocks []Block) {
 			fmt.Fprintf(b, "%s %s%s\n\n", strings.Repeat("#", block.Level), EscapeText(PlainText(block.Runs)), InlineMD(notes))
 
 		case KindParagraph:
-			b.WriteString(guardBlockStart(InlineMD(block.Runs)) + "\n\n")
+			b.WriteString(guardBlockStart(InlineMD(block.Runs)))
+			b.WriteString("\n\n")
 
 		case KindListItem:
 			if block.Ordered {
 				olNum++
 				fmt.Fprintf(b, "%d. %s\n", olNum, InlineMD(block.Runs))
 			} else {
-				b.WriteString("- " + InlineMD(block.Runs) + "\n")
+				b.WriteString("- ")
+				b.WriteString(InlineMD(block.Runs))
+				b.WriteString("\n")
 			}
 
 		case KindCode:
