@@ -1,4 +1,4 @@
-// toc.go: EPUB 3 HTML nav, EPUB 2 NCX, and OPF package manifest/spine generation.
+// manifest.go: Generates OPF package metadata/manifest/spine and EPUB 3 / NCX navigation documents.
 package pack
 
 import (

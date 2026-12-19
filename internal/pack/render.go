@@ -265,13 +265,16 @@ func (p *Packer) writeBlock(ch *chapter, block markdown.Block, inList *bool) {
 
 	case markdown.KindTable:
 		ch.body.WriteString("<table>\n")
-		for _, row := range block.Rows {
+		for rowIdx, row := range block.Rows {
 			ch.body.WriteString("<tr>")
-			for _, cell := range row {
-				runs, _ := markdown.ParseInline(cell)
-				ch.body.WriteString("<td>")
-				ch.body.WriteString(p.inlineXHTML(runs, ch))
-				ch.body.WriteString("</td>")
+			cellTag := "td"
+			if block.Header && rowIdx == 0 {
+				cellTag = "th"
+			}
+			for _, cellRuns := range row {
+				ch.body.WriteString("<" + cellTag + ">")
+				ch.body.WriteString(p.inlineXHTML(cellRuns, ch))
+				ch.body.WriteString("</" + cellTag + ">")
 			}
 			ch.body.WriteString("</tr>\n")
 		}

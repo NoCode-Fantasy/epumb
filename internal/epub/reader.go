@@ -1,18 +1,92 @@
-// reader.go: Reads the EPUB container (metadata, OPF manifest, spine, NCX table of contents).
+// reader.go: Reads the EPUB container (metadata, OPF manifest, spine, EPUB 3 nav / NCX TOC)
+// along with shared EPUB MIME types, filename sanitization, and zip compression helpers.
 package epub
 
 import (
 	"archive/zip"
 	"bytes"
+	"compress/flate"
 	"encoding/xml"
 	"fmt"
 	"io"
 	"net/url"
 	"path"
+	"slices"
 	"strings"
+	"unicode"
+
+	"golang.org/x/net/html"
 )
 
 const maxFileSize = 64 << 20 // 64 MB safety cap per archived entry
+
+// ImageTypes maps supported EPUB image extensions to their MIME types.
+var ImageTypes = map[string]string{
+	".jpg":  "image/jpeg",
+	".jpeg": "image/jpeg",
+	".png":  "image/png",
+	".gif":  "image/gif",
+	".svg":  "image/svg+xml",
+	".webp": "image/webp",
+}
+
+// FontTypes maps supported EPUB font extensions to their MIME types.
+var FontTypes = map[string]string{
+	".otf":   "font/otf",
+	".ttf":   "font/ttf",
+	".woff":  "font/woff",
+	".woff2": "font/woff2",
+}
+
+// SafeName restricts a filename stem to letters, digits, '-' and '_'.
+func SafeName(s string) string {
+	cleaned := strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_' {
+			return r
+		}
+		return '_'
+	}, s)
+	if cleaned == "" {
+		return "file"
+	}
+	return cleaned
+}
+
+// UniqueName builds a safe filename "<stem><ext>" (or "<stem>-N<ext>") that does not collide
+// case-insensitively with any entry already recorded in used, and marks the chosen name as used.
+func UniqueName(used map[string]bool, stem, ext string) string {
+	safe := SafeName(stem)
+	name := safe + ext
+	for suffix := 2; used[strings.ToLower(name)]; suffix++ {
+		name = fmt.Sprintf("%s-%d%s", safe, suffix, ext)
+	}
+	used[strings.ToLower(name)] = true
+	return name
+}
+
+type byteCounter int
+
+func (c *byteCounter) Write(p []byte) (int, error) {
+	*c += byteCounter(len(p))
+	return len(p), nil
+}
+
+// BestMethod selects zip.Deflate if it saves at least 2% over raw size, otherwise zip.Store.
+// EPUB only allows Store and Deflate compression methods.
+func BestMethod(data []byte) uint16 {
+	var compressed byteCounter
+	writer, err := flate.NewWriter(&compressed, flate.BestCompression)
+	if err != nil {
+		return zip.Store
+	}
+	if _, err := writer.Write(data); err != nil || writer.Close() != nil {
+		return zip.Store
+	}
+	if int(compressed) < len(data)*98/100 {
+		return zip.Deflate
+	}
+	return zip.Store
+}
 
 // Book holds the parsed metadata and file references of an opened EPUB archive.
 type Book struct {
@@ -23,7 +97,7 @@ type Book struct {
 	Cover     string
 	Fonts     []string
 	Scrambled map[string]bool   // obfuscated fonts listed in encryption.xml
-	TOC       map[string]string // zip file path -> first NCX label
+	TOC       map[string]string // zip file path -> first TOC label
 	closer    io.Closer
 }
 
@@ -85,7 +159,7 @@ func Resolve(baseFile, href string) (filePath, fragment string) {
 	return path.Join(path.Dir(baseFile), href), fragment
 }
 
-// OpenBook opens an EPUB file, validates that it is not DRM-locked, and reads OPF/NCX data.
+// OpenBook opens an EPUB file, validates that it is not DRM-locked, and reads OPF/TOC data.
 func OpenBook(filePath string) (*Book, error) {
 	zipReader, err := zip.OpenReader(filePath)
 	if err != nil {
@@ -114,12 +188,15 @@ func OpenBook(filePath string) (*Book, error) {
 		return nil, err
 	}
 
-	ncxPath, err := book.readOPF(opfPath)
+	navPath, ncxPath, err := book.readOPF(opfPath)
 	if err != nil {
 		book.Close()
 		return nil, err
 	}
 
+	if navPath != "" {
+		book.readNav(navPath)
+	}
 	if ncxPath != "" {
 		book.readNCX(ncxPath)
 	}
@@ -185,7 +262,7 @@ func (b *Book) checkEncryption() error {
 }
 
 // readOPF parses the OPF package metadata, manifest items, and spine reading order.
-func (b *Book) readOPF(opfPath string) (ncxPath string, err error) {
+func (b *Book) readOPF(opfPath string) (navPath, ncxPath string, err error) {
 	var opf struct {
 		UniqueID string      `xml:"unique-identifier,attr"`
 		Meta     opfMetadata `xml:"metadata"`
@@ -203,17 +280,17 @@ func (b *Book) readOPF(opfPath string) (ncxPath string, err error) {
 		} `xml:"spine"`
 	}
 	if err := b.decodeXML(opfPath, &opf); err != nil {
-		return "", fmt.Errorf("could not read OPF: %w", err)
+		return "", "", fmt.Errorf("could not read OPF: %w", err)
 	}
 
 	coverItemID := b.extractMetadata(opf.Meta, opf.UniqueID)
 
 	hrefByID := make(map[string]string, len(opf.Items))
-	navPath := ""
 
 	for _, item := range opf.Items {
 		itemPath, _ := Resolve(opfPath, item.Href)
 		hrefByID[item.ID] = itemPath
+		props := strings.Fields(item.Props)
 
 		if FontTypes[strings.ToLower(path.Ext(itemPath))] != "" {
 			b.Fonts = append(b.Fonts, itemPath)
@@ -221,10 +298,10 @@ func (b *Book) readOPF(opfPath string) (ncxPath string, err error) {
 		if item.Type == "text/css" {
 			b.CSS = append(b.CSS, itemPath)
 		}
-		if strings.Contains(item.Props, "cover-image") || (item.ID == coverItemID && strings.HasPrefix(item.Type, "image/")) {
+		if slices.Contains(props, "cover-image") || (item.ID == coverItemID && strings.HasPrefix(item.Type, "image/")) {
 			b.Cover = itemPath
 		}
-		if strings.Contains(item.Props, "nav") {
+		if slices.Contains(props, "nav") {
 			navPath = itemPath
 		}
 		if item.Type == "application/x-dtbncx+xml" {
@@ -239,7 +316,85 @@ func (b *Book) readOPF(opfPath string) (ncxPath string, err error) {
 		}
 	}
 
-	return ncxPath, nil
+	return navPath, ncxPath, nil
+}
+
+// readNav populates b.TOC from an EPUB 3 HTML Navigation Document (<nav epub:type="toc">).
+func (b *Book) readNav(navPath string) {
+	data, err := b.Read(navPath)
+	if err != nil {
+		return
+	}
+	doc, err := html.Parse(bytes.NewReader(data))
+	if err != nil {
+		return
+	}
+
+	var tocNav, firstNav *html.Node
+	var findNav func(*html.Node)
+	findNav = func(n *html.Node) {
+		if n.Type == html.ElementNode && n.Data == "nav" {
+			if firstNav == nil {
+				firstNav = n
+			}
+			for _, a := range n.Attr {
+				if (a.Key == "epub:type" || a.Key == "type") && slices.Contains(strings.Fields(a.Val), "toc") {
+					tocNav = n
+					return
+				}
+			}
+		}
+		for c := n.FirstChild; c != nil && tocNav == nil; c = c.NextSibling {
+			findNav(c)
+		}
+	}
+	findNav(doc)
+
+	root := tocNav
+	if root == nil {
+		root = firstNav
+	}
+	if root == nil {
+		return
+	}
+
+	var walkLinks func(*html.Node)
+	walkLinks = func(n *html.Node) {
+		if n.Type == html.ElementNode && n.Data == "a" {
+			href := ""
+			for _, a := range n.Attr {
+				if a.Key == "href" {
+					href = strings.TrimSpace(a.Val)
+					break
+				}
+			}
+			if href != "" && !strings.HasPrefix(href, "#") && !strings.Contains(href, "://") {
+				targetFile, _ := Resolve(navPath, href)
+				if label := nodePlainText(n); label != "" && b.TOC[targetFile] == "" {
+					b.TOC[targetFile] = label
+				}
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walkLinks(c)
+		}
+	}
+	walkLinks(root)
+}
+
+func nodePlainText(n *html.Node) string {
+	var buf strings.Builder
+	var collect func(*html.Node)
+	collect = func(cur *html.Node) {
+		if cur.Type == html.TextNode {
+			buf.WriteString(cur.Data)
+		}
+		for c := cur.FirstChild; c != nil; c = c.NextSibling {
+			collect(c)
+		}
+	}
+	collect(n)
+	return strings.Join(strings.Fields(buf.String()), " ")
 }
 
 type navPoint struct {
@@ -263,8 +418,8 @@ func (b *Book) readNCX(ncxPath string) {
 	walkNav = func(points []navPoint) {
 		for _, point := range points {
 			targetFile, _ := Resolve(ncxPath, point.Src.Src)
-			if b.TOC[targetFile] == "" {
-				b.TOC[targetFile] = strings.TrimSpace(point.Label)
+			if label := strings.TrimSpace(point.Label); label != "" && b.TOC[targetFile] == "" {
+				b.TOC[targetFile] = label
 			}
 			walkNav(point.Points)
 		}

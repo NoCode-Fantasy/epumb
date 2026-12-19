@@ -1,88 +1,15 @@
-// media.go: Media MIME types, safe/unique filenames, zip compression selection, and JPEG recompression.
-package epub
+// jpeg.go: Lossy JPEG recompression with ICC color profile preservation and EXIF rotation safety.
+package pack
 
 import (
-	"archive/zip"
 	"bytes"
-	"compress/flate"
 	"encoding/binary"
-	"fmt"
 	"image/color"
 	"image/jpeg"
 	"slices"
-	"strings"
-	"unicode"
 )
 
 const maxImagePixels = 50_000_000
-
-// ImageTypes maps supported EPUB image extensions to their MIME types.
-var ImageTypes = map[string]string{
-	".jpg":  "image/jpeg",
-	".jpeg": "image/jpeg",
-	".png":  "image/png",
-	".gif":  "image/gif",
-	".svg":  "image/svg+xml",
-	".webp": "image/webp",
-}
-
-// FontTypes maps supported EPUB font extensions to their MIME types.
-var FontTypes = map[string]string{
-	".otf":   "font/otf",
-	".ttf":   "font/ttf",
-	".woff":  "font/woff",
-	".woff2": "font/woff2",
-}
-
-// SafeName restricts a filename stem to letters, digits, '-' and '_'.
-func SafeName(s string) string {
-	cleaned := strings.Map(func(r rune) rune {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_' {
-			return r
-		}
-		return '_'
-	}, s)
-	if cleaned == "" {
-		return "file"
-	}
-	return cleaned
-}
-
-// UniqueName builds a safe filename "<stem><ext>" (or "<stem>-N<ext>") that does not collide
-// case-insensitively with any entry already recorded in used, and marks the chosen name as used.
-func UniqueName(used map[string]bool, stem, ext string) string {
-	safe := SafeName(stem)
-	name := safe + ext
-	for suffix := 2; used[strings.ToLower(name)]; suffix++ {
-		name = fmt.Sprintf("%s-%d%s", safe, suffix, ext)
-	}
-	used[strings.ToLower(name)] = true
-	return name
-}
-
-type byteCounter int
-
-func (c *byteCounter) Write(p []byte) (int, error) {
-	*c += byteCounter(len(p))
-	return len(p), nil
-}
-
-// BestMethod selects zip.Deflate if it saves at least 2% over raw size, otherwise zip.Store.
-// EPUB only allows Store and Deflate compression methods.
-func BestMethod(data []byte) uint16 {
-	var compressed byteCounter
-	writer, err := flate.NewWriter(&compressed, flate.BestCompression)
-	if err != nil {
-		return zip.Store
-	}
-	if _, err := writer.Write(data); err != nil || writer.Close() != nil {
-		return zip.Store
-	}
-	if int(compressed) < len(data)*98/100 {
-		return zip.Deflate
-	}
-	return zip.Store
-}
 
 // RecompressJPEG performs lossy JPEG recompression at the given quality.
 // It keeps the original file if savings are under 10%, or if the image is CMYK,

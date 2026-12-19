@@ -182,13 +182,13 @@ func generateNoiseJPEG(t *testing.T) []byte {
 
 func TestRecompress(t *testing.T) {
 	data := generateNoiseJPEG(t)
-	small, ok := epub.RecompressJPEG(data, 50)
+	small, ok := pack.RecompressJPEG(data, 50)
 	if !ok || len(small) >= len(data) {
 		t.Fatal("expected recompressed JPEG to be smaller")
 	}
 
 	iccSegment := append([]byte{0xff, 0xd8, 0xff, 0xe2, 0, 14}, "ICC_PROFILE\x00"...)
-	out, ok := epub.RecompressJPEG(append(iccSegment, data[2:]...), 50)
+	out, ok := pack.RecompressJPEG(append(iccSegment, data[2:]...), 50)
 	if !ok || !bytes.HasPrefix(out, iccSegment) {
 		t.Fatal("ICC color profile should be preserved")
 	}
@@ -544,5 +544,224 @@ func TestMetadataRoundTrip(t *testing.T) {
 		if got := reopened.Meta[key]; !slices.Equal(got, want) {
 			t.Errorf("reopened Meta[%q] = %q, want %q", key, got, want)
 		}
+	}
+}
+
+func TestUnpackWrappedListItems(t *testing.T) {
+	got, _ := unpackBody(t, `<h2>List</h2><ul>
+<li><p>First item</p></li>
+<li><p>Second line 1</p><p>Second line 2</p></li>
+</ul><p>After list.</p>`, nil)
+
+	want := "- First item\n- Second line 1\\\nSecond line 2\n\nAfter list."
+	if !strings.Contains(got, want) {
+		t.Errorf("wrapped <li><p> items should remain list items:\n%s", got)
+	}
+}
+
+func TestEPUB3NavTOCWithoutNCX(t *testing.T) {
+	dir := t.TempDir()
+	inEPUB := filepath.Join(dir, "nav.epub")
+	workDir := filepath.Join(dir, "work")
+
+	writeTestZip(t, inEPUB, map[string]string{
+		"META-INF/container.xml": `<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>`,
+		"OEBPS/content.opf": `<package version="3.0"><metadata><title>Nav Book</title><language>en</language></metadata>
+<manifest>
+  <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+  <item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>
+</manifest>
+<spine><itemref idref="nav"/><itemref idref="c1"/></spine></package>`,
+		"OEBPS/nav.xhtml": `<html><body><nav epub:type="toc"><ol><li><a href="c1.xhtml">Chapter From Nav</a></li></ol></nav></body></html>`,
+		"OEBPS/c1.xhtml":  `<html><body><p>Opening paragraph without heading tag.</p></body></html>`,
+	})
+
+	if _, err := unpack.Unpack(inEPUB, workDir, unpack.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	got := readTestFile(t, filepath.Join(workDir, "book.md"))
+	if !strings.Contains(got, "## Chapter From Nav\n\nOpening paragraph") {
+		t.Errorf("expected heading injected from EPUB 3 nav.xhtml, got:\n%s", got)
+	}
+}
+
+func TestHumanMarkdownInlineAndMultilineNotes(t *testing.T) {
+	md := `---
+title: Human Edits
+language: en
+---
+
+## One
+
+Text with __double underscore bold__, ***triple star***, ___triple underscore___, and *italic snake_case_var*[^1] plus[^2].
+
+[^1]: Soft-wrapped footnote line one
+line two.
+
+[^2]: First footnote paragraph.
+
+  Indented second footnote paragraph.
+
+Body paragraph after footnotes.
+`
+	doc := markdown.ParseMD(md)
+	if len(doc.Warn) != 0 {
+		t.Fatalf("unexpected warnings: %v", doc.Warn)
+	}
+
+	chapters := pack.NewPacker(doc).Chapters()
+	if len(chapters) != 1 {
+		t.Fatalf("expected 1 chapter, got %d", len(chapters))
+	}
+
+	// Verify via full pack round-trip into an EPUB archive.
+	dir := t.TempDir()
+	srcDir := filepath.Join(dir, "src")
+	os.MkdirAll(srcDir, 0o755)
+	os.WriteFile(filepath.Join(srcDir, "book.md"), []byte(md), 0o644)
+	outEPUB := filepath.Join(dir, "out.epub")
+	if _, err := pack.Pack(srcDir, outEPUB, pack.Options{}); err != nil {
+		t.Fatal(err)
+	}
+
+	book, err := epub.OpenBook(outEPUB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer book.Close()
+
+	chBytes, err := book.Read("OEBPS/text/ch001.xhtml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	xhtml := string(chBytes)
+
+	for _, want := range []string{
+		"<strong>double underscore bold</strong>",
+		"<strong><em>triple star</em></strong>",
+		"<strong><em>triple underscore</em></strong>",
+		"<em>italic snake_case_var</em>",
+		"<p>Body paragraph after footnotes.</p>",
+		"Soft-wrapped footnote line one line two.",
+		"First footnote paragraph.<br/>Indented second footnote paragraph.",
+	} {
+		if !strings.Contains(xhtml, want) {
+			t.Errorf("missing %q in rendered XHTML:\n%s", want, xhtml)
+		}
+	}
+}
+
+func TestTablesWithHeadersPipesAndSeparators(t *testing.T) {
+	got, _ := unpackBody(t, `<h2>Tables</h2><table>
+<thead><tr><th>Op</th><th>Syntax</th></tr></thead>
+<tbody><tr><td>Pipe</td><td>a | b</td></tr></tbody>
+</table>`, nil)
+
+	wantMD := "| Op | Syntax |\n| --- | --- |\n| Pipe | a \\| b |\n"
+	if !strings.Contains(got, wantMD) {
+		t.Errorf("expected GFM header table with escaped pipe, got:\n%s", got)
+	}
+
+	dir := t.TempDir()
+	srcDir := filepath.Join(dir, "src")
+	os.MkdirAll(srcDir, 0o755)
+	os.WriteFile(filepath.Join(srcDir, "book.md"), []byte(got), 0o644)
+	outEPUB := filepath.Join(dir, "out.epub")
+	if _, err := pack.Pack(srcDir, outEPUB, pack.Options{}); err != nil {
+		t.Fatal(err)
+	}
+
+	book, err := epub.OpenBook(outEPUB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer book.Close()
+
+	chBytes, err := book.Read("OEBPS/text/ch001.xhtml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	xhtml := string(chBytes)
+	if !strings.Contains(xhtml, "<tr><th>Op</th><th>Syntax</th></tr>") {
+		t.Errorf("expected <th> header cells in:\n%s", xhtml)
+	}
+	if !strings.Contains(xhtml, "<tr><td>Pipe</td><td>a | b</td></tr>") {
+		t.Errorf("expected uncorrupted literal '|' in cell:\n%s", xhtml)
+	}
+	if strings.Contains(xhtml, "<td>---</td>") {
+		t.Errorf("GFM separator row must not render as data cells:\n%s", xhtml)
+	}
+}
+
+func TestPackMultiFontFamilySelection(t *testing.T) {
+	dir := t.TempDir()
+	srcDir := filepath.Join(dir, "book")
+	os.MkdirAll(filepath.Join(srcDir, "fonts"), 0o755)
+	for _, name := range []string{
+		"CinzelDecorative-Regular.otf",
+		"JetBrainsMono-Regular.ttf",
+		"Literata-Regular.ttf",
+		"Literata-Italic.ttf",
+	} {
+		os.WriteFile(filepath.Join(srcDir, "fonts", name), []byte("font"), 0o644)
+	}
+	os.WriteFile(filepath.Join(srcDir, "book.md"), []byte("---\ntitle: T\n---\n\n## One\n\nText.\n"), 0o644)
+
+	outEPUB := filepath.Join(dir, "o.epub")
+	report, err := pack.Pack(srcDir, outEPUB, pack.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Fonts != 2 {
+		t.Errorf("expected 2 body family fonts packaged, got %d", report.Fonts)
+	}
+
+	book, err := epub.OpenBook(outEPUB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer book.Close()
+
+	cssBytes, err := book.Read("OEBPS/styles/style.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	css := string(cssBytes)
+	if !strings.Contains(css, "Literata-Regular.ttf") || !strings.Contains(css, "Literata-Italic.ttf") {
+		t.Errorf("expected Literata body family in CSS:\n%s", css)
+	}
+	if strings.Contains(css, "CinzelDecorative") || strings.Contains(css, "JetBrainsMono") {
+		t.Errorf("decorative/mono fonts should not be chosen as body font:\n%s", css)
+	}
+}
+
+func TestUnpackNoEmptyImagesDirAndNoProseFalsePositive(t *testing.T) {
+	dir := t.TempDir()
+	inEPUB := filepath.Join(dir, "b.epub")
+	outDir := filepath.Join(dir, "out")
+
+	writeTestZip(t, inEPUB, map[string]string{
+		"META-INF/container.xml": `<container><rootfiles><rootfile full-path="O/b.opf"/></rootfiles></container>`,
+		"O/b.opf": `<package><metadata><title>T</title><language>en</language></metadata>
+<manifest>
+  <item id="c" href="copyright.xhtml" media-type="application/xhtml+xml"/>
+  <item id="a" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+  <item id="i" href="ad.jpg" media-type="image/jpeg"/>
+</manifest>
+<spine><itemref idref="c"/><itemref idref="a"/></spine></package>`,
+		"O/copyright.xhtml": `<html><body><p>Copyright</p><p><img src="ad.jpg"/></p></body></html>`,
+		"O/ch1.xhtml":       `<html><body><h2>One</h2><p>Prose mentioning images/ad.jpg literally.</p></body></html>`,
+		"O/ad.jpg":          "jpegbytes",
+	})
+
+	report, err := unpack.Unpack(inEPUB, outDir, unpack.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Images != 0 {
+		t.Errorf("expected 0 referenced images, got %d", report.Images)
+	}
+	if _, err := os.Stat(filepath.Join(outDir, "images")); !os.IsNotExist(err) {
+		t.Errorf("images/ directory should not be created when 0 images are written")
 	}
 }

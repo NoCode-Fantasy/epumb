@@ -256,7 +256,7 @@ func (p *Packer) packImages(inputFS fs.FS, opf *opfBuilder, opt Options, coverOu
 		}
 
 		if opt.JPEGQuality > 0 && mediaType == "image/jpeg" {
-			if recompressed, ok := epub.RecompressJPEG(data, opt.JPEGQuality); ok {
+			if recompressed, ok := RecompressJPEG(data, opt.JPEGQuality); ok {
 				data = recompressed
 				shrunkCount++
 			}

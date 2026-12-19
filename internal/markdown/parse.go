@@ -1,4 +1,4 @@
-// parse.go: Parses book.md frontmatter, blocks, fenced containers, inline runs, and footnotes.
+// parse.go: Parses book.md frontmatter, blocks, fenced containers, inline runs, tables, and footnotes.
 package markdown
 
 import (
@@ -9,19 +9,27 @@ import (
 )
 
 var (
-	imgRe     = regexp.MustCompile(`^!\[[^\]]*\]\(([^)]+)\)`)
-	noteRefRe = regexp.MustCompile(`^\[\^([^\]\s]+)\]`)
-	noteDefRe = regexp.MustCompile(`^\[\^([^\]\s]+)\]:\s*(.*)$`)
-	headRe    = regexp.MustCompile(`^(#{1,3})\s+(.*)$`)
+	imgRe      = regexp.MustCompile(`^!\[[^\]]*\]\(([^)]+)\)`)
+	noteRefRe  = regexp.MustCompile(`^\[\^([^\]\s]+)\]`)
+	noteDefRe  = regexp.MustCompile(`^\[\^([^\]\s]+)\]:\s*(.*)$`)
+	headRe     = regexp.MustCompile(`^(#{1,3})\s+(.*)$`)
+	tableSepRe = regexp.MustCompile(`^:?-{3,}:?$`)
 )
 
 // ParseInline parses inline Markdown formatting into Runs and reports any unclosed markers.
 func ParseInline(src string) (runs []Run, unbalanced bool) {
 	var cur Run
+	var boldDelim, italicDelim byte
 	var text strings.Builder
+
+	syncStyle := func() {
+		cur.B = boldDelim != 0
+		cur.I = italicDelim != 0
+	}
 
 	flushText := func() {
 		if text.Len() > 0 {
+			syncStyle()
 			run := cur
 			run.Text = text.String()
 			runs = append(runs, run)
@@ -60,22 +68,68 @@ func ParseInline(src string) (runs []Run, unbalanced bool) {
 			i++
 			continue
 
-		case '*':
-			flushText()
-			if strings.HasPrefix(rest, "**") {
-				cur.B = !cur.B
-				i += 2
-			} else {
-				cur.I = !cur.I
-				i++
-			}
-			continue
+		case '*', '_':
+			delim := rest[0]
+			hasTriple := len(rest) >= 3 && rest[1] == delim && rest[2] == delim
+			hasDouble := len(rest) >= 2 && rest[1] == delim
 
-		case '_':
-			flushText()
-			cur.I = !cur.I
-			i++
-			continue
+			switch {
+			case hasTriple && boldDelim == delim && italicDelim == delim:
+				flushText()
+				boldDelim, italicDelim = 0, 0
+				i += 3
+				continue
+
+			case hasTriple && boldDelim == 0 && italicDelim == 0:
+				flushText()
+				boldDelim, italicDelim = delim, delim
+				i += 3
+				continue
+
+			case hasTriple && italicDelim == delim && boldDelim == 0:
+				// Close italic first so the remaining "**"/"__" can open bold on the next step.
+				flushText()
+				italicDelim = 0
+				i++
+				continue
+
+			case hasDouble:
+				if boldDelim == delim {
+					flushText()
+					boldDelim = 0
+					i += 2
+					continue
+				}
+				if boldDelim == 0 {
+					flushText()
+					boldDelim = delim
+					i += 2
+					continue
+				}
+				// Bold is already open with the opposite marker; keep literal characters.
+				text.WriteByte(delim)
+				text.WriteByte(delim)
+				i += 2
+				continue
+
+			default:
+				if italicDelim == delim {
+					flushText()
+					italicDelim = 0
+					i++
+					continue
+				}
+				if italicDelim == 0 {
+					flushText()
+					italicDelim = delim
+					i++
+					continue
+				}
+				// Italic is already open with the opposite marker (e.g. "*italic snake_case*").
+				text.WriteByte(delim)
+				i++
+				continue
+			}
 
 		case '!':
 			if match := imgRe.FindStringSubmatch(rest); match != nil {
@@ -114,7 +168,7 @@ func ParseInline(src string) (runs []Run, unbalanced bool) {
 	}
 
 	flushText()
-	unbalanced = cur.I || cur.B || cur.U || cur.Sup || cur.Sub
+	unbalanced = italicDelim != 0 || boldDelim != 0 || cur.U || cur.Sup || cur.Sub
 	return runs, unbalanced
 }
 
@@ -124,12 +178,95 @@ func hardBreak(line string) bool {
 	return trailingSlashes%2 == 1
 }
 
+// joinLines combines wrapped Markdown lines, turning trailing '\' hard breaks into '\n' and soft wraps into ' '.
+func joinLines(lines []string) string {
+	var joined strings.Builder
+	for idx, line := range lines {
+		isLast := idx == len(lines)-1
+		if !isLast && hardBreak(line) {
+			joined.WriteString(strings.TrimSuffix(line, `\`))
+			joined.WriteByte('\n')
+		} else {
+			joined.WriteString(line)
+			if !isLast {
+				joined.WriteByte(' ')
+			}
+		}
+	}
+	return joined.String()
+}
+
+// splitTableRow splits a Markdown pipe-table row on unescaped '|' delimiters.
+func splitTableRow(line string) []string {
+	isEscapedAt := func(s string, pos int) bool {
+		slashes := 0
+		for j := pos - 1; j >= 0 && s[j] == '\\'; j-- {
+			slashes++
+		}
+		return slashes%2 == 1
+	}
+
+	line = strings.TrimPrefix(line, "|")
+	if len(line) > 0 && line[len(line)-1] == '|' && !isEscapedAt(line, len(line)-1) {
+		line = line[:len(line)-1]
+	}
+
+	var cells []string
+	start := 0
+	for i := 0; i < len(line); i++ {
+		if line[i] == '|' && !isEscapedAt(line, i) {
+			cells = append(cells, strings.TrimSpace(line[start:i]))
+			start = i + 1
+		}
+	}
+	cells = append(cells, strings.TrimSpace(line[start:]))
+	return cells
+}
+
+func isTableDelimiterRow(cells []string) bool {
+	if len(cells) == 0 {
+		return false
+	}
+	for _, cell := range cells {
+		if !tableSepRe.MatchString(cell) {
+			return false
+		}
+	}
+	return true
+}
+
+func startsBlockSyntax(line string) bool {
+	if strings.HasPrefix(line, ":::") ||
+		line == "---" ||
+		line == "* * *" ||
+		line == "***" ||
+		strings.HasPrefix(line, "- ") ||
+		strings.HasPrefix(line, "|") {
+		return true
+	}
+	if strings.HasPrefix(line, "#") && headRe.MatchString(line) {
+		return true
+	}
+	if strings.HasPrefix(line, "[^") && noteDefRe.MatchString(line) {
+		return true
+	}
+	if strings.HasPrefix(line, "![") {
+		if match := imgRe.FindStringSubmatch(line); match != nil && match[0] == line {
+			return true
+		}
+	}
+	return false
+}
+
 type mdParser struct {
 	doc           Doc
 	wrapStack     []string
 	paraLines     []string
 	paraStartLine int
 	pendingKind   BlockKind
+	noteID        string
+	noteLines     []string
+	noteStartLine int
 }
 
 func (p *mdParser) parseInline(raw string, lineNum int) []Run {
@@ -154,29 +291,25 @@ func (p *mdParser) appendParaLine(line string, lineNum int) {
 	p.paraLines = append(p.paraLines, line)
 }
 
-func (p *mdParser) flushParagraph() {
-	if len(p.paraLines) == 0 {
+func (p *mdParser) flushNote() {
+	if p.noteID == "" {
 		return
 	}
+	p.doc.Notes[p.noteID] = p.parseInline(joinLines(p.noteLines), p.noteStartLine)
+	p.noteID = ""
+	p.noteLines = nil
+}
 
-	var joined strings.Builder
-	for idx, line := range p.paraLines {
-		isLast := idx == len(p.paraLines)-1
-		if !isLast && hardBreak(line) {
-			joined.WriteString(strings.TrimSuffix(line, `\`))
-			joined.WriteByte('\n')
-		} else {
-			joined.WriteString(line)
-			if !isLast {
-				joined.WriteByte(' ')
-			}
-		}
+func (p *mdParser) flushParagraph() {
+	p.flushNote()
+	if len(p.paraLines) == 0 {
+		return
 	}
 
 	p.doc.Blocks = append(p.doc.Blocks, Block{
 		Kind: p.pendingKind,
 		Wrap: p.currentWrap(),
-		Runs: p.parseInline(joined.String(), p.paraStartLine),
+		Runs: p.parseInline(joinLines(p.paraLines), p.paraStartLine),
 	})
 	p.paraLines = nil
 	p.pendingKind = KindParagraph
@@ -188,7 +321,11 @@ func (p *mdParser) addBlock(block Block) {
 	p.doc.Blocks = append(p.doc.Blocks, block)
 }
 
-// ParseMD parses a book.md document (frontmatter, blocks, fenced containers, and footnotes).
+func isIndentedLine(raw string) bool {
+	return strings.HasPrefix(raw, "  ") || strings.HasPrefix(raw, "\t")
+}
+
+// ParseMD parses a book.md document (frontmatter, blocks, fenced containers, tables, and footnotes).
 func ParseMD(src string) Doc {
 	// Normalize UTF-8 BOM and CRLF line endings.
 	normalized := strings.ReplaceAll(strings.TrimPrefix(src, "\ufeff"), "\r\n", "\n")
@@ -205,8 +342,37 @@ func ParseMD(src string) Doc {
 	}
 
 	for ; lineIdx < len(lines); lineIdx++ {
-		line := strings.TrimSpace(lines[lineIdx])
+		rawLine := lines[lineIdx]
+		line := strings.TrimSpace(rawLine)
 		lineNum := lineIdx + 1
+
+		// Handle multi-line and indented multi-paragraph footnote continuations.
+		if p.noteID != "" {
+			if line == "" {
+				// Look ahead: if the next non-blank line is indented, keep the footnote open across paragraphs.
+				nextNonBlank := lineIdx + 1
+				for nextNonBlank < len(lines) && strings.TrimSpace(lines[nextNonBlank]) == "" {
+					nextNonBlank++
+				}
+				if nextNonBlank < len(lines) && isIndentedLine(lines[nextNonBlank]) &&
+					!noteDefRe.MatchString(strings.TrimSpace(lines[nextNonBlank])) {
+					if last := len(p.noteLines) - 1; last >= 0 && !hardBreak(p.noteLines[last]) {
+						p.noteLines[last] += `\`
+					}
+					lineIdx = nextNonBlank - 1
+					continue
+				}
+				p.flushNote()
+				continue
+			}
+
+			lastNoteLine := p.noteLines[len(p.noteLines)-1]
+			if hardBreak(lastNoteLine) || (isIndentedLine(rawLine) && !noteDefRe.MatchString(line)) || !startsBlockSyntax(line) {
+				p.noteLines = append(p.noteLines, line)
+				continue
+			}
+			p.flushNote()
+		}
 
 		switch {
 		case line == "":
@@ -246,7 +412,9 @@ func ParseMD(src string) Doc {
 		case strings.HasPrefix(line, "[^"):
 			if match := noteDefRe.FindStringSubmatch(line); match != nil {
 				p.flushParagraph()
-				p.doc.Notes[match[1]] = p.parseInline(match[2], lineNum)
+				p.noteID = match[1]
+				p.noteLines = []string{match[2]}
+				p.noteStartLine = lineNum
 				continue
 			}
 			p.appendParaLine(line, lineNum)
@@ -265,15 +433,27 @@ func ParseMD(src string) Doc {
 			p.paraStartLine = lineNum
 
 		case strings.HasPrefix(line, "|"):
-			cells := strings.Split(strings.Trim(line, "|"), "|")
-			for i := range cells {
-				cells[i] = strings.TrimSpace(cells[i])
-			}
 			p.flushParagraph()
-			if n := len(p.doc.Blocks); n > 0 && p.doc.Blocks[n-1].Kind == KindTable {
-				p.doc.Blocks[n-1].Rows = append(p.doc.Blocks[n-1].Rows, cells)
+			rawCells := splitTableRow(line)
+			inTable := len(p.doc.Blocks) > 0 && p.doc.Blocks[len(p.doc.Blocks)-1].Kind == KindTable
+
+			if inTable && isTableDelimiterRow(rawCells) {
+				tbl := &p.doc.Blocks[len(p.doc.Blocks)-1]
+				if len(tbl.Rows) == 1 {
+					tbl.Header = true
+				}
+				continue
+			}
+
+			parsedRow := make([][]Run, len(rawCells))
+			for i, rawCell := range rawCells {
+				parsedRow[i] = p.parseInline(rawCell, lineNum)
+			}
+			if inTable {
+				tbl := &p.doc.Blocks[len(p.doc.Blocks)-1]
+				tbl.Rows = append(tbl.Rows, parsedRow)
 			} else {
-				p.addBlock(Block{Kind: KindTable, Rows: [][]string{cells}})
+				p.addBlock(Block{Kind: KindTable, Rows: [][][]Run{parsedRow}})
 			}
 
 		default:

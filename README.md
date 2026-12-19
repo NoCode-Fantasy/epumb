@@ -107,10 +107,10 @@ Literal `*`, `_`, `\`, `<tag`-like sequences, and `[^` / `![` markers in plain t
 ├── main.go                 # CLI entrypoint and flag parsing
 ├── epubmd_test.go          # Integration, round-trip, and fuzz tests
 └── internal/
-    ├── epub/               # EPUB container reader, DRM check, and media/JPEG helpers
-    ├── markdown/           # Intermediate Doc/Block/Run model, parser, and serializer
+    ├── epub/               # EPUB container reader, DRM check, metadata, and nav/NCX TOC
+    ├── markdown/           # Intermediate Doc/Block/Run model, frontmatter, parser, and writer
     ├── unpack/             # EPUB -> Markdown pipeline (CSS, DOM walker, notes, structure)
-    └── pack/               # Markdown -> EPUB 3 compiler
+    └── pack/               # Markdown -> EPUB 3 compiler and JPEG optimizer
 ```
 
 

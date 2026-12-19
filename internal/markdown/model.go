@@ -44,12 +44,13 @@ type Run struct {
 
 // Block represents a document-level Markdown element.
 type Block struct {
-	Kind  BlockKind
-	Level int    // heading level (1-3) for KindHeading
-	Wrap  string // optional container: "", epigraph, quote, center, right
-	Runs  []Run
-	Src   string     // image path for KindImage
-	Rows  [][]string // cell matrix for KindTable
+	Kind   BlockKind
+	Level  int    // heading level (1-3) for KindHeading
+	Wrap   string // optional container: "", epigraph, quote, center, right
+	Runs   []Run
+	Src    string    // image path for KindImage
+	Rows   [][][]Run // cell runs [row][col] for KindTable
+	Header bool      // true when Rows[0] is a header row (<th>)
 
 	Size float64 // used only during unpack: font size in em
 }

@@ -158,32 +158,38 @@ func stripLeadingBacklink(note *html.Node) {
 	}
 }
 
-// noteText converts a footnote's HTML node into a single-line Markdown string.
-func (u *unpacker) noteText(filePath string, noteNode *html.Node) string {
-	u.currentFile = filePath
-
+// noteText converts a footnote's HTML node into Markdown text (preserving multi-paragraph line breaks)
+// and returns any image output paths referenced inside the footnote.
+func (u *unpacker) noteText(filePath string, noteNode *html.Node) (string, []string) {
 	// Temporarily unmark this node so the walker processes it instead of skipping it.
 	delete(u.noteBodies, noteNode)
 	defer func() { u.noteBodies[noteNode] = true }()
 
 	stripLeadingBacklink(noteNode)
 
-	walker := &walker{unpacker: u}
-	walker.Block(noteNode, walkContext{})
+	w := &walker{unpacker: u, file: filePath}
+	w.Block(noteNode, walkContext{})
+
+	imgMap := map[string]bool{}
+	collectBlockImages(w.blocks, imgMap)
+	var imgs []string
+	for img := range imgMap {
+		imgs = append(imgs, img)
+	}
 
 	var parts []string
-	for _, block := range walker.blocks {
+	for _, block := range w.blocks {
 		if len(block.Runs) > 0 {
 			parts = append(parts, strings.ReplaceAll(markdown.InlineMD(block.Runs), "\\\n", " "))
 		}
 	}
 
-	text := strings.Join(parts, " ")
+	text := strings.Join(parts, "\\\n  ")
 	if text == "" {
 		// Fallback for footnotes hidden via CSS (e.g., display: none).
 		text = markdown.EscapeText(textOf(noteNode))
 	}
 
 	// Strip a leftover plain-text marker (e.g., "1. ", "[1] ").
-	return leadingNoteMarkRe.ReplaceAllString(text, "")
+	return leadingNoteMarkRe.ReplaceAllString(text, ""), imgs
 }

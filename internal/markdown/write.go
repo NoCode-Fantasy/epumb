@@ -117,6 +117,11 @@ func InlineMD(runs []Run) string {
 	return strings.Join(lines, "\n")
 }
 
+func formatTableCell(runs []Run) string {
+	cell := strings.ReplaceAll(InlineMD(runs), "\\\n", " ")
+	return strings.ReplaceAll(cell, "|", `\|`)
+}
+
 // WriteBlocks serializes Blocks into Markdown, grouping adjacent blocks with the same Wrap into one ::: fence.
 func WriteBlocks(builder *strings.Builder, blocks []Block) {
 	currentWrap := ""
@@ -169,10 +174,23 @@ func WriteBlocks(builder *strings.Builder, blocks []Block) {
 			fmt.Fprintf(builder, "![](%s)\n\n", block.Src)
 
 		case KindTable:
-			for _, row := range block.Rows {
+			for rowIdx, row := range block.Rows {
 				builder.WriteString("| ")
-				builder.WriteString(strings.Join(row, " | "))
+				for colIdx, cell := range row {
+					if colIdx > 0 {
+						builder.WriteString(" | ")
+					}
+					builder.WriteString(formatTableCell(cell))
+				}
 				builder.WriteString(" |\n")
+
+				if block.Header && rowIdx == 0 && len(row) > 0 {
+					builder.WriteByte('|')
+					for range len(row) {
+						builder.WriteString(" --- |")
+					}
+					builder.WriteByte('\n')
+				}
 			}
 			builder.WriteByte('\n')
 		}

@@ -2,9 +2,14 @@
 package unpack
 
 import (
+	"bytes"
 	"epubmd/internal/epub"
 	"epubmd/internal/markdown"
 	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"os"
 	"path"
@@ -85,18 +90,17 @@ type footnoteItem struct {
 }
 
 type unpacker struct {
-	book        *epub.Book
-	opt         Options
-	sheet       *Sheet
-	outDir      string
-	images      map[string]string // archive zip path -> images/name
-	usedNames   map[string]bool
-	unknown     map[string]*classStat
-	warn        []string
-	noteRefs    map[*html.Node]string // <a> element -> footnote ID
-	noteBodies  map[*html.Node]bool   // target footnote blocks (skipped in main body flow)
-	noteList    []footnoteItem
-	currentFile string
+	book       *epub.Book
+	opt        Options
+	sheet      *Sheet
+	outDir     string
+	images     map[string]string // archive zip path -> images/name
+	usedNames  map[string]bool
+	unknown    map[string]*classStat
+	warn       []string
+	noteRefs   map[*html.Node]string // <a> element -> footnote ID
+	noteBodies map[*html.Node]bool   // target footnote blocks (skipped in main body flow)
+	noteList   []footnoteItem
 }
 
 // Unpack extracts an EPUB file into a clean Markdown folder structure.
@@ -132,8 +136,7 @@ func Unpack(inputPath, outputDir string, opt Options) (*Report, error) {
 
 	coverName := ""
 	if book.Cover != "" {
-		u.currentFile = book.Cover
-		coverName = u.registerImage(path.Base(book.Cover))
+		coverName = u.registerArchiveImage(book.Cover)
 	}
 
 	mainBlocks, removedBlocks, removedNames := u.extractSections(docs, coverName)
@@ -144,11 +147,11 @@ func Unpack(inputPath, outputDir string, opt Options) (*Report, error) {
 		book.Meta["title"] = []string{strings.TrimSuffix(filepath.Base(inputPath), filepath.Ext(inputPath))}
 	}
 
-	mdText := u.renderBookMarkdown(mainBlocks, coverName)
+	mdText, referencedImgs := u.renderBookMarkdown(mainBlocks, coverName)
 	var removedBuf strings.Builder
 	markdown.WriteBlocks(&removedBuf, removedBlocks)
 
-	imageCount, fontCount, err := u.writeOutput(mdPath, mdText, removedBuf.String())
+	imageCount, fontCount, err := u.writeOutput(mdPath, mdText, removedBuf.String(), referencedImgs)
 	if err != nil {
 		return nil, err
 	}
@@ -212,13 +215,12 @@ func (u *unpacker) extractSections(docs map[string]*html.Node, coverName string)
 			continue
 		}
 
-		u.currentFile = filePath
-		walker := &walker{unpacker: u}
-		walker.Block(bodyNode, walkContext{style: Style{Size: 1}})
+		w := &walker{unpacker: u, file: filePath}
+		w.Block(bodyNode, walkContext{style: Style{Size: 1}})
 
 		// Strip duplicate cover image blocks from the text flow.
-		blocks := slices.DeleteFunc(walker.blocks, func(b markdown.Block) bool {
-			return b.Kind == markdown.KindImage && b.Src == coverName
+		blocks := slices.DeleteFunc(w.blocks, func(b markdown.Block) bool {
+			return coverName != "" && b.Kind == markdown.KindImage && b.Src == coverName
 		})
 		blocks = dropEdgeBreaks(blocks)
 		if len(blocks) == 0 {
@@ -247,28 +249,100 @@ func (u *unpacker) extractSections(docs map[string]*html.Node, coverName string)
 	return mainBlocks, removedBlocks, removedNames
 }
 
-func (u *unpacker) renderBookMarkdown(mainBlocks []markdown.Block, coverName string) string {
+func collectRunsImages(runs []markdown.Run, dst map[string]bool) {
+	for _, r := range runs {
+		if r.Img != "" {
+			dst[r.Img] = true
+		}
+	}
+}
+
+func collectBlockImages(blocks []markdown.Block, dst map[string]bool) {
+	for _, b := range blocks {
+		if b.Kind == markdown.KindImage && b.Src != "" {
+			dst[b.Src] = true
+		}
+		collectRunsImages(b.Runs, dst)
+		for _, row := range b.Rows {
+			for _, cell := range row {
+				collectRunsImages(cell, dst)
+			}
+		}
+	}
+}
+
+func (u *unpacker) renderBookMarkdown(mainBlocks []markdown.Block, coverName string) (string, map[string]bool) {
+	referenced := map[string]bool{}
+	if coverName != "" {
+		referenced[coverName] = true
+	}
+	collectBlockImages(mainBlocks, referenced)
+
 	var out strings.Builder
 	meta := markdown.Meta(u.book.Meta).Clone()
 	if coverName != "" {
 		meta.Set("cover", coverName)
 	}
 	markdown.WriteFrontmatter(&out, meta)
-
 	markdown.WriteBlocks(&out, mainBlocks)
 
 	for _, note := range u.noteList {
-		fmt.Fprintf(&out, "[^%s]: %s\n\n", note.id, u.noteText(note.file, note.node))
+		text, noteImgs := u.noteText(note.file, note.node)
+		for _, img := range noteImgs {
+			referenced[img] = true
+		}
+		fmt.Fprintf(&out, "[^%s]: %s\n\n", note.id, text)
 	}
-	return out.String()
+	return out.String(), referenced
 }
 
-func (u *unpacker) writeOutput(mdPath, mdText, removedText string) (imageCount, fontCount int, err error) {
-	if err := os.MkdirAll(filepath.Join(u.outDir, "images"), 0o755); err != nil {
+// registerArchiveImage assigns a unique output name under images/ for a resolved archive path.
+func (u *unpacker) registerArchiveImage(archivePath string) string {
+	if existing, ok := u.images[archivePath]; ok {
+		return existing
+	}
+	if _, ok := u.book.Files[archivePath]; !ok {
+		u.warn = append(u.warn, "image not found: "+archivePath)
+		return ""
+	}
+
+	ext := strings.ToLower(path.Ext(archivePath))
+	stem := strings.TrimSuffix(path.Base(archivePath), path.Ext(archivePath))
+	if archivePath == u.book.Cover {
+		stem = "cover"
+	}
+
+	outName := "images/" + epub.UniqueName(u.usedNames, stem, ext)
+	u.images[archivePath] = outName
+	return outName
+}
+
+// registerImage resolves an image src relative to baseFile and registers it under images/.
+func (u *unpacker) registerImage(baseFile, src string) string {
+	if src == "" || strings.HasPrefix(src, "data:") || strings.Contains(src, "://") {
+		return ""
+	}
+	archivePath, _ := epub.Resolve(baseFile, src)
+	return u.registerArchiveImage(archivePath)
+}
+
+// isSmallImage returns true when an image's height is 80px or less (likely a small ornament).
+func (u *unpacker) isSmallImage(baseFile, src string) bool {
+	archivePath, _ := epub.Resolve(baseFile, src)
+	data, err := u.book.Read(archivePath)
+	if err != nil {
+		return false
+	}
+	config, _, err := image.DecodeConfig(bytes.NewReader(data))
+	return err == nil && config.Height <= 80
+}
+
+func (u *unpacker) writeOutput(mdPath, mdText, removedText string, referencedImgs map[string]bool) (imageCount, fontCount int, err error) {
+	if err := os.MkdirAll(u.outDir, 0o755); err != nil {
 		return 0, 0, err
 	}
 
-	imageCount, err = u.writeReferencedImages(mdText)
+	imageCount, err = u.writeReferencedImages(referencedImgs)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -296,6 +370,69 @@ func (u *unpacker) writeOutput(mdPath, mdText, removedText string) (imageCount, 
 	}
 
 	return imageCount, fontCount, nil
+}
+
+// writeReferencedImages writes every registered image present in referenced, creating images/ lazily.
+func (u *unpacker) writeReferencedImages(referenced map[string]bool) (int, error) {
+	writtenCount := 0
+	imagesDir := filepath.Join(u.outDir, "images")
+
+	for archivePath, outName := range u.images {
+		if !referenced[outName] {
+			continue
+		}
+		data, err := u.book.Read(archivePath)
+		if err != nil {
+			return writtenCount, err
+		}
+		if writtenCount == 0 {
+			if err := os.MkdirAll(imagesDir, 0o755); err != nil {
+				return writtenCount, err
+			}
+		}
+		if err := os.WriteFile(filepath.Join(u.outDir, outName), data, 0o644); err != nil {
+			return writtenCount, err
+		}
+		writtenCount++
+	}
+	return writtenCount, nil
+}
+
+// writeFonts extracts un-obfuscated embedded fonts into the fonts/ output directory.
+// Obfuscated fonts cannot be reused cleanly without the original book's key, so they are skipped.
+func (u *unpacker) writeFonts() (int, error) {
+	writtenCount := 0
+	seenLower := map[string]bool{}
+	fontsDir := filepath.Join(u.outDir, "fonts")
+
+	for _, fontPath := range u.book.Fonts {
+		if u.book.Scrambled[fontPath] {
+			u.warn = append(u.warn, "skipped obfuscated font: "+path.Base(fontPath))
+			continue
+		}
+
+		data, err := u.book.Read(fontPath)
+		if err != nil {
+			u.warn = append(u.warn, err.Error())
+			continue
+		}
+
+		ext := path.Ext(fontPath)
+		stem := strings.TrimSuffix(path.Base(fontPath), ext)
+		outName := epub.UniqueName(seenLower, stem, ext)
+
+		if writtenCount == 0 {
+			if err := os.MkdirAll(fontsDir, 0o755); err != nil {
+				return writtenCount, err
+			}
+		}
+		if err := os.WriteFile(filepath.Join(fontsDir, outName), data, 0o644); err != nil {
+			return writtenCount, err
+		}
+		writtenCount++
+	}
+
+	return writtenCount, nil
 }
 
 func (u *unpacker) buildReport(mdPath string, mainBlocks []markdown.Block, imageCount, fontCount int, removedNames []string) *Report {
