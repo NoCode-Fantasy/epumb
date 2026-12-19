@@ -55,7 +55,7 @@ func retitle(heading *markdown.Block, newTitle string) {
 func textRuneCount(blocks []markdown.Block) int {
 	total := 0
 	for _, block := range blocks {
-		if block.Kind == "p" || block.Kind == "li" {
+		if block.Kind == markdown.KindParagraph || block.Kind == markdown.KindListItem {
 			total += utf8.RuneCountInString(markdown.PlainText(block.Runs))
 		}
 	}
@@ -67,20 +67,34 @@ func textRuneCount(blocks []markdown.Block) int {
 func (u *unpacker) sectionHeading(blocks []markdown.Block, tocLabel string) []markdown.Block {
 	lang := u.book.Meta["language"]
 	isShortPage := textRuneCount(blocks) < 200
-	firstHeadingIdx := slices.IndexFunc(blocks, func(b markdown.Block) bool { return b.Kind == "h" })
+	firstHeadingIdx := slices.IndexFunc(blocks, func(b markdown.Block) bool { return b.Kind == markdown.KindHeading })
 
-	// Step 1: Normalize heading levels across the file
+	normalizeHeadingLevels(blocks, isShortPage)
+
+	if firstHeadingIdx < 0 {
+		var ok bool
+		blocks, firstHeadingIdx, ok = inferHeading(blocks, tocLabel, lang, isShortPage)
+		if !ok {
+			return blocks
+		}
+	}
+
+	return mergeAndHoistHeading(blocks, firstHeadingIdx, tocLabel, lang)
+}
+
+// normalizeHeadingLevels maps provisional HTML heading levels to clean Markdown H1/H2/H3 levels.
+func normalizeHeadingLevels(blocks []markdown.Block, isShortPage bool) {
 	seenH1 := false
 	for i := range blocks {
-		if blocks[i].Kind != "h" {
+		if blocks[i].Kind != markdown.KindHeading {
 			continue
 		}
 		switch {
 		case blocks[i].Level == -1:
-			// Explicitly marked part headings (e.g. class="part") become H1
+			// Explicitly marked part headings (e.g. class="part") become H1.
 			blocks[i].Level = 1
 		case blocks[i].Level == 1 && isShortPage:
-			// Short standalone pages (like part dividers) keep H1
+			// Short standalone pages (like part dividers) keep H1.
 		case blocks[i].Level <= 2:
 			seenH1 = seenH1 || blocks[i].Level == 1
 			if blocks[i].Level == 2 && seenH1 {
@@ -92,74 +106,80 @@ func (u *unpacker) sectionHeading(blocks []markdown.Block, tocLabel string) []ma
 			blocks[i].Level = 3
 		}
 	}
+}
 
-	// Step 2: If no HTML heading tags exist, try promoting the opening paragraph or using the TOC label
-	if firstHeadingIdx < 0 {
-		findCandidate := func(matchFn func(markdown.Block) bool) int {
-			for i, block := range blocks {
-				if block.Kind != "p" {
-					continue
-				}
-				length := utf8.RuneCountInString(markdown.PlainText(block.Runs))
-				if length > 0 && length <= 80 && matchFn(block) {
-					return i
-				}
-				return -1
+// inferHeading promotes an opening paragraph matching the TOC label or large font size,
+// or injects a synthetic heading from tocLabel when no HTML heading exists.
+// ok is true if a promoted heading at headingIdx should go through mergeAndHoistHeading.
+func inferHeading(blocks []markdown.Block, tocLabel, lang string, isShortPage bool) (out []markdown.Block, headingIdx int, ok bool) {
+	findCandidate := func(matchFn func(markdown.Block) bool) int {
+		for i, block := range blocks {
+			if block.Kind != markdown.KindParagraph {
+				continue
+			}
+			length := utf8.RuneCountInString(markdown.PlainText(block.Runs))
+			if length > 0 && length <= 80 && matchFn(block) {
+				return i
 			}
 			return -1
 		}
-
-		// Prefer a paragraph matching the TOC label; otherwise look for large text (>= 1.4em)
-		candidateIdx := findCandidate(func(b markdown.Block) bool {
-			return tocLabel != "" && normalizeKey(markdown.PlainText(b.Runs), lang) == normalizeKey(tocLabel, lang)
-		})
-		if candidateIdx < 0 {
-			candidateIdx = findCandidate(func(b markdown.Block) bool { return b.Size >= 1.4 })
-		}
-
-		switch {
-		case candidateIdx >= 0:
-			level := 2
-			if isShortPage && tocLabel != "" {
-				level = 1
-			}
-			blocks[candidateIdx] = markdown.Block{
-				Kind:  "h",
-				Level: level,
-				Runs:  []markdown.Run{{Text: markdown.PlainText(blocks[candidateIdx].Runs)}},
-			}
-			firstHeadingIdx = candidateIdx
-
-		case tocLabel != "" && textRuneCount(blocks) > 0:
-			// Inject a synthetic heading from the TOC label
-			synthetic := markdown.Block{Kind: "h", Level: 2, Runs: []markdown.Run{{Text: tocLabel}}}
-			return slices.Insert(blocks, 0, synthetic)
-
-		default:
-			return blocks
-		}
+		return -1
 	}
 
-	// Step 3: Merge consecutive headings of the same level (e.g., "Chapter 1" + "The Beginning")
+	candidateIdx := findCandidate(func(b markdown.Block) bool {
+		return tocLabel != "" && normalizeKey(markdown.PlainText(b.Runs), lang) == normalizeKey(tocLabel, lang)
+	})
+	if candidateIdx < 0 {
+		candidateIdx = findCandidate(func(b markdown.Block) bool { return b.Size >= 1.4 })
+	}
+
+	switch {
+	case candidateIdx >= 0:
+		level := 2
+		if isShortPage && tocLabel != "" {
+			level = 1
+		}
+		blocks[candidateIdx] = markdown.Block{
+			Kind:  markdown.KindHeading,
+			Level: level,
+			Runs:  []markdown.Run{{Text: markdown.PlainText(blocks[candidateIdx].Runs)}},
+		}
+		return blocks, candidateIdx, true
+
+	case tocLabel != "" && textRuneCount(blocks) > 0:
+		synthetic := markdown.Block{
+			Kind:  markdown.KindHeading,
+			Level: 2,
+			Runs:  []markdown.Run{{Text: tocLabel}},
+		}
+		return slices.Insert(blocks, 0, synthetic), 0, false
+
+	default:
+		return blocks, -1, false
+	}
+}
+
+// mergeAndHoistHeading merges consecutive headings of the same level (e.g., "Chapter 1" + "The Beginning"),
+// aligns casing with tocLabel when equivalent, and moves the heading above leading decorative/wrapped blocks.
+func mergeAndHoistHeading(blocks []markdown.Block, firstHeadingIdx int, tocLabel, lang string) []markdown.Block {
 	heading := blocks[firstHeadingIdx]
 	heading.Wrap = ""
 
 	mergeEndIdx := firstHeadingIdx + 1
-	for mergeEndIdx < len(blocks) && blocks[mergeEndIdx].Kind == "h" && blocks[mergeEndIdx].Level == heading.Level {
+	for mergeEndIdx < len(blocks) && blocks[mergeEndIdx].Kind == markdown.KindHeading && blocks[mergeEndIdx].Level == heading.Level {
 		joinedTitle := markdown.PlainText(heading.Runs) + " " + markdown.PlainText(blocks[mergeEndIdx].Runs)
 		heading.Runs = slices.Concat(heading.Runs, blocks[mergeEndIdx].Runs)
 		retitle(&heading, joinedTitle)
 		mergeEndIdx++
 	}
 
-	// Use exact TOC casing/wording if the normalized keys match
 	if tocLabel != "" && normalizeKey(tocLabel, lang) == normalizeKey(markdown.PlainText(heading.Runs), lang) {
 		retitle(&heading, tocLabel)
 	}
 
-	// Only hoist the heading to the top if everything before it is decorative or wrapped (e.g., an epigraph)
+	// Only hoist the heading to the top if everything before it is decorative or wrapped (e.g., an epigraph).
 	for _, prior := range blocks[:firstHeadingIdx] {
-		if prior.Kind == "p" && prior.Wrap == "" {
+		if prior.Kind == markdown.KindParagraph && prior.Wrap == "" {
 			return slices.Replace(blocks, firstHeadingIdx, mergeEndIdx, heading)
 		}
 	}
@@ -187,54 +207,57 @@ func (u *unpacker) nonBookReason(filePath, tocLabel string, blocks []markdown.Bl
 	}
 
 	headingText := tocLabel
-	if len(blocks) > 0 && blocks[0].Kind == "h" {
+	if len(blocks) > 0 && blocks[0].Kind == markdown.KindHeading {
 		headingText = markdown.PlainText(blocks[0].Runs)
 	}
 	if junkHeadRe.MatchString(normalizeKey(headingText, lang)) {
 		return "heading"
 	}
 
-	// Check if the entire page consists solely of words from the book's title and author (half-title page)
+	if isTitlePage(blocks, u.book.Meta["title"], u.book.Meta["author"], lang) {
+		return "title page"
+	}
+	return ""
+}
+
+// isTitlePage reports whether the page consists solely of a few words from the book's title and author.
+func isTitlePage(blocks []markdown.Block, title, author, lang string) bool {
 	knownWords := map[string]bool{}
-	for _, word := range strings.Fields(u.book.Meta["title"] + " " + u.book.Meta["author"]) {
+	for _, word := range strings.Fields(title + " " + author) {
 		knownWords[normalizeKey(word, lang)] = true
 	}
 
 	wordCount := 0
 	for _, block := range blocks {
-		if block.Kind == "table" {
-			return ""
+		if block.Kind == markdown.KindTable {
+			return false
 		}
 		for _, word := range strings.Fields(markdown.PlainText(block.Runs)) {
 			if !knownWords[normalizeKey(word, lang)] {
-				return ""
+				return false
 			}
 			wordCount++
 		}
 	}
-
-	if wordCount > 0 && wordCount < 20 {
-		return "title page"
-	}
-	return ""
+	return wordCount > 0 && wordCount < 20
 }
 
 // dropEdgeBreaks removes redundant scene breaks at the start/end of sections,
 // adjacent to non-paragraph blocks, or between consecutive blocks of the same wrapper.
 func dropEdgeBreaks(blocks []markdown.Block) []markdown.Block {
 	isStructuralEdge := func(b markdown.Block) bool {
-		return b.Kind != "p" && b.Kind != "li" && b.Kind != "table"
+		return b.Kind != markdown.KindParagraph && b.Kind != markdown.KindListItem && b.Kind != markdown.KindTable
 	}
 
-	var out []markdown.Block
+	out := make([]markdown.Block, 0, len(blocks))
 	for i, block := range blocks {
-		if block.Kind == "break" {
+		if block.Kind == markdown.KindBreak {
 			if len(out) == 0 || isStructuralEdge(out[len(out)-1]) {
 				continue
 			}
 
 			nextIdx := i + 1
-			for nextIdx < len(blocks) && blocks[nextIdx].Kind == "break" {
+			for nextIdx < len(blocks) && blocks[nextIdx].Kind == markdown.KindBreak {
 				nextIdx++
 			}
 
@@ -260,7 +283,7 @@ var backMatterRe = regexp.MustCompile(`^(sondeyis|sonsoz|epilog|epilogue|ek|ekle
 func PromoteBackMatter(blocks []markdown.Block, lang string) {
 	lastH1Idx := -1
 	for i, block := range blocks {
-		if block.Kind == "h" && block.Level == 1 {
+		if block.Kind == markdown.KindHeading && block.Level == 1 {
 			lastH1Idx = i
 		}
 	}
@@ -270,7 +293,7 @@ func PromoteBackMatter(blocks []markdown.Block, lang string) {
 
 	inBackMatter := false
 	for i := lastH1Idx + 1; i < len(blocks); i++ {
-		if blocks[i].Kind != "h" || blocks[i].Level != 2 {
+		if blocks[i].Kind != markdown.KindHeading || blocks[i].Level != 2 {
 			continue
 		}
 		if backMatterRe.MatchString(normalizeKey(markdown.PlainText(blocks[i].Runs), lang)) {

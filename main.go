@@ -53,20 +53,18 @@ func parseArgs(flags *flag.FlagSet, args []string) (inputPath, outputPath string
 		if err := flags.Parse(args); err != nil {
 			return "", "", fmt.Errorf("%w: %v", errUsage, err)
 		}
-
 		if args = flags.Args(); len(args) > 0 {
 			paths, args = append(paths, args[0]), args[1:]
 		}
 	}
 
-	//? Require at least an input path and at most input + output
 	if len(paths) < 1 || len(paths) > 2 {
 		return "", "", errUsage
 	}
-
-	// Pad with an empty string when no output path was provided
-	paths = append(paths, "")
-	return paths[0], paths[1], nil
+	if len(paths) == 2 {
+		return paths[0], paths[1], nil
+	}
+	return paths[0], "", nil
 }
 
 func run(args []string) error {
@@ -97,10 +95,23 @@ func run(args []string) error {
 	return fmt.Errorf("%w: unknown command %q", errUsage, command)
 }
 
-func runUnpack(flags *flag.FlagSet, args []string) error {
-	options := unpack.Options{
-		Map: map[string]string{},
+func parseClassMap(raw string) (map[string]string, error) {
+	result := map[string]string{}
+	for pair := range strings.SplitSeq(raw, ",") {
+		if pair == "" {
+			continue
+		}
+		className, action, found := strings.Cut(pair, "=")
+		if !found || !unpack.ValidActions[action] {
+			return nil, fmt.Errorf("%w: invalid -map entry %q", errUsage, pair)
+		}
+		result[className] = action
 	}
+	return result, nil
+}
+
+func runUnpack(flags *flag.FlagSet, args []string) error {
+	var options unpack.Options
 
 	classMapFlag := flags.String("map", "", "")
 	flags.BoolVar(&options.KeepAll, "keep-all", false, "")
@@ -112,32 +123,30 @@ func runUnpack(flags *flag.FlagSet, args []string) error {
 		return err
 	}
 
-	// Parse "-map extract=break,poem=quote" pairs into the action map
-	for pair := range strings.SplitSeq(*classMapFlag, ",") {
-		if pair == "" {
-			continue
-		}
-		className, action, found := strings.Cut(pair, "=")
-		if !found || !unpack.ValidActions[action] {
-			return fmt.Errorf("%w: invalid -map entry %q", errUsage, pair)
-		}
-		options.Map[className] = action
+	options.Map, err = parseClassMap(*classMapFlag)
+	if err != nil {
+		return err
 	}
 
-	// Default output directory: "book.epub" -> "book"
+	// Default output directory: "book.epub" -> "book".
 	if outputDir == "" {
 		outputDir = strings.TrimSuffix(inputPath, filepath.Ext(inputPath))
-		//? Avoid colliding with an extensionless input file
+		// Avoid colliding with an extensionless input file.
 		if outputDir == inputPath {
 			outputDir += "_md"
 		}
 	}
 
-	return unpack.Unpack(inputPath, outputDir, options)
+	report, err := unpack.Unpack(inputPath, outputDir, options)
+	if err != nil {
+		return err
+	}
+	report.WriteSummary(os.Stdout)
+	return nil
 }
 
 func runPack(flags *flag.FlagSet, args []string) error {
-	var options pack.PackOptions
+	var options pack.Options
 	flags.IntVar(&options.JPEGQuality, "jpeg-quality", 0, "")
 
 	inputPath, outputPath, err := parseArgs(flags, args)
@@ -145,12 +154,12 @@ func runPack(flags *flag.FlagSet, args []string) error {
 		return err
 	}
 
-	//? Quality 0 means disabled; otherwise must be in [1, 95]
+	// Quality 0 means disabled; otherwise must be in [1, 95].
 	if options.JPEGQuality < 0 || options.JPEGQuality > 95 {
 		return fmt.Errorf("%w: -jpeg-quality must be between 1 and 95", errUsage)
 	}
 
-	// Default output file: "book/" or "book.zip" -> "book.clean.epub"
+	// Default output file: "book/" or "book.zip" -> "book.clean.epub".
 	if outputPath == "" {
 		absPath, err := filepath.Abs(inputPath) // inputPath might be "."
 		if err != nil {
@@ -159,5 +168,10 @@ func runPack(flags *flag.FlagSet, args []string) error {
 		outputPath = strings.TrimSuffix(absPath, ".zip") + ".clean.epub"
 	}
 
-	return pack.Pack(inputPath, outputPath, options)
+	report, err := pack.Pack(inputPath, outputPath, options)
+	if err != nil {
+		return err
+	}
+	report.WriteSummary(os.Stdout)
+	return nil
 }

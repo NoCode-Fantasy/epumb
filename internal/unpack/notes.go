@@ -17,7 +17,6 @@ var noteLinkTextRe = regexp.MustCompile(`^[\[(]?(\d{1,4}|\*{1,3}|†|‡)[\])]?$
 // findNotes scans all spine HTML documents to pair footnote reference links (<a>)
 // with their target footnote block containers.
 func (u *unpacker) findNotes(docs map[string]*html.Node) {
-	// Index every element with an "id" attribute across all spine documents
 	elementsByID := map[string]*html.Node{}
 	for filePath, doc := range docs {
 		each(doc, func(node *html.Node) {
@@ -25,15 +24,6 @@ func (u *unpacker) findNotes(docs map[string]*html.Node) {
 				elementsByID[filePath+"#"+id] = node
 			}
 		})
-	}
-
-	isInsideNote := func(node *html.Node) bool {
-		for cur := node; cur != nil; cur = cur.Parent {
-			if u.noteBodies[cur] {
-				return true
-			}
-		}
-		return false
 	}
 
 	noteIDByNode := map[*html.Node]string{}
@@ -45,46 +35,14 @@ func (u *unpacker) findNotes(docs map[string]*html.Node) {
 		}
 
 		each(doc, func(anchor *html.Node) {
-			if anchor.Type != html.ElementNode || anchor.Data != "a" || isInsideNote(anchor) {
+			targetFile, targetBlock := u.resolveNoteTarget(anchor, filePath, elementsByID, noteIDByNode)
+			if targetBlock == nil {
 				return
-			}
-
-			href := attr(anchor, "href")
-			if !strings.Contains(href, "#") {
-				return
-			}
-
-			isExplicitNoteRef := slices.Contains(strings.Fields(attr(anchor, "epub:type")), "noteref")
-			if !isExplicitNoteRef && !noteLinkTextRe.MatchString(textOf(anchor)) {
-				return
-			}
-
-			targetFile, fragment := epub.Resolve(filePath, href)
-			targetBlock := elementsByID[targetFile+"#"+fragment]
-
-			// Walk up to the enclosing block-level element that holds the footnote text
-			for targetBlock != nil && !(targetBlock.Type == html.ElementNode && blockTags[targetBlock.Data]) {
-				targetBlock = targetBlock.Parent
-			}
-
-			//? Reject invalid targets: missing, <body>, headings, or elements nested inside a different note
-			if targetBlock == nil ||
-				targetBlock.Data == "body" ||
-				(len(targetBlock.Data) == 2 && targetBlock.Data[0] == 'h') ||
-				(isInsideNote(targetBlock) && noteIDByNode[targetBlock] == "") {
-				return
-			}
-
-			//? Ignore self-links where the anchor is already inside its own target block
-			for ancestor := anchor; ancestor != nil; ancestor = ancestor.Parent {
-				if ancestor == targetBlock {
-					return
-				}
 			}
 
 			noteID := noteIDByNode[targetBlock]
 			if noteID == "" {
-				//? Skip overly long containers; likely a section/chapter anchor rather than a footnote
+				// Skip overly long containers; likely a section/chapter anchor rather than a footnote.
 				if len(textOf(targetBlock)) > 3000 {
 					return
 				}
@@ -102,6 +60,66 @@ func (u *unpacker) findNotes(docs map[string]*html.Node) {
 			u.noteRefs[anchor] = noteID
 		})
 	}
+}
+
+func (u *unpacker) isInsideNote(node *html.Node) bool {
+	for cur := node; cur != nil; cur = cur.Parent {
+		if u.noteBodies[cur] {
+			return true
+		}
+	}
+	return false
+}
+
+func hasAncestor(node, ancestor *html.Node) bool {
+	for cur := node; cur != nil; cur = cur.Parent {
+		if cur == ancestor {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveNoteTarget checks whether anchor is a footnote reference and returns its enclosing target block.
+func (u *unpacker) resolveNoteTarget(
+	anchor *html.Node,
+	filePath string,
+	elementsByID map[string]*html.Node,
+	noteIDByNode map[*html.Node]string,
+) (string, *html.Node) {
+	if anchor.Type != html.ElementNode || anchor.Data != "a" || u.isInsideNote(anchor) {
+		return "", nil
+	}
+
+	href := attr(anchor, "href")
+	if !strings.Contains(href, "#") {
+		return "", nil
+	}
+
+	isExplicitNoteRef := slices.Contains(strings.Fields(attr(anchor, "epub:type")), "noteref")
+	if !isExplicitNoteRef && !noteLinkTextRe.MatchString(textOf(anchor)) {
+		return "", nil
+	}
+
+	targetFile, fragment := epub.Resolve(filePath, href)
+	targetBlock := elementsByID[targetFile+"#"+fragment]
+
+	// Walk up to the enclosing block-level element that holds the footnote text.
+	for targetBlock != nil && !(targetBlock.Type == html.ElementNode && blockTags[targetBlock.Data]) {
+		targetBlock = targetBlock.Parent
+	}
+
+	// Reject invalid targets: missing, <body>, headings, <hr>, elements nested inside another note, or self-links.
+	if targetBlock == nil ||
+		targetBlock.Data == "body" ||
+		targetBlock.Data == "hr" ||
+		headingLevel(targetBlock.Data) > 0 ||
+		(u.isInsideNote(targetBlock) && noteIDByNode[targetBlock] == "") ||
+		hasAncestor(anchor, targetBlock) {
+		return "", nil
+	}
+
+	return targetFile, targetBlock
 }
 
 // leadingNoteMarkRe strips a back-link marker that survived as plain text ("1. ", "[1] ", "(2) ", "* ").
@@ -144,7 +162,7 @@ func stripLeadingBacklink(note *html.Node) {
 func (u *unpacker) noteText(filePath string, noteNode *html.Node) string {
 	u.currentFile = filePath
 
-	// Temporarily unmark this node so the walker processes it instead of skipping it
+	// Temporarily unmark this node so the walker processes it instead of skipping it.
 	delete(u.noteBodies, noteNode)
 	defer func() { u.noteBodies[noteNode] = true }()
 
@@ -162,10 +180,10 @@ func (u *unpacker) noteText(filePath string, noteNode *html.Node) string {
 
 	text := strings.Join(parts, " ")
 	if text == "" {
-		// Fallback for footnotes hidden via CSS (e.g., display: none)
+		// Fallback for footnotes hidden via CSS (e.g., display: none).
 		text = markdown.EscapeText(textOf(noteNode))
 	}
 
-	// Strip a leftover plain-text marker (e.g., "1. ", "[1] ")
+	// Strip a leftover plain-text marker (e.g., "1. ", "[1] ").
 	return leadingNoteMarkRe.ReplaceAllString(text, "")
 }

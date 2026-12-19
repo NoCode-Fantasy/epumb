@@ -3,6 +3,7 @@ package epub
 
 import (
 	"archive/zip"
+	"bytes"
 	"encoding/xml"
 	"fmt"
 	"io"
@@ -27,8 +28,8 @@ type Book struct {
 }
 
 // Close releases the underlying zip archive handle.
-func (b *Book) Close() {
-	b.closer.Close()
+func (b *Book) Close() error {
+	return b.closer.Close()
 }
 
 // Read returns the raw bytes of an entry inside the EPUB archive.
@@ -58,7 +59,7 @@ func (b *Book) decodeXML(name string, targetStruct any) error {
 		return err
 	}
 
-	decoder := xml.NewDecoder(strings.NewReader(string(data)))
+	decoder := xml.NewDecoder(bytes.NewReader(data))
 	decoder.Strict = false
 	decoder.Entity = xml.HTMLEntity
 	return decoder.Decode(targetStruct)
@@ -76,14 +77,6 @@ func Resolve(baseFile, href string) (filePath, fragment string) {
 	return path.Join(path.Dir(baseFile), href), fragment
 }
 
-type navPoint struct {
-	Label string `xml:"navLabel>text"`
-	Src   struct {
-		Src string `xml:"src,attr"`
-	} `xml:"content"`
-	Points []navPoint `xml:"navPoint"`
-}
-
 // OpenBook opens an EPUB file, validates that it is not DRM-locked, and reads OPF/NCX data.
 func OpenBook(filePath string) (*Book, error) {
 	zipReader, err := zip.OpenReader(filePath)
@@ -92,146 +85,54 @@ func OpenBook(filePath string) (*Book, error) {
 	}
 
 	book := &Book{
-		Files:     map[string]*zip.File{},
+		Files:     make(map[string]*zip.File, len(zipReader.File)),
 		Meta:      map[string]string{},
 		TOC:       map[string]string{},
 		Scrambled: map[string]bool{},
 		closer:    zipReader,
 	}
-
 	for _, file := range zipReader.File {
 		book.Files[file.Name] = file
 	}
 
-	// Step 1: Locate the OPF package file via META-INF/container.xml
-	var container struct {
-		Root []struct {
-			Path string `xml:"full-path,attr"`
-		} `xml:"rootfiles>rootfile"`
-	}
-	if err := book.decodeXML("META-INF/container.xml", &container); err != nil || len(container.Root) == 0 {
+	opfPath, err := book.readContainer()
+	if err != nil {
 		book.Close()
-		return nil, fmt.Errorf("could not read container.xml: %v", err)
+		return nil, err
 	}
 
-	// Step 2: Reject DRM-encrypted books early (font obfuscation is allowed and recorded)
 	if err := book.checkEncryption(); err != nil {
 		book.Close()
 		return nil, err
 	}
 
-	// Step 3: Parse the OPF package (metadata, manifest, spine)
-	opfPath := container.Root[0].Path
-	var opf struct {
-		Meta struct {
-			Title     []string `xml:"title"`
-			Creator   []string `xml:"creator"`
-			Language  []string `xml:"language"`
-			Publisher []string `xml:"publisher"`
-			ID        []string `xml:"identifier"`
-			Metas     []struct {
-				Name    string `xml:"name,attr"`
-				Content string `xml:"content,attr"`
-			} `xml:"meta"`
-		} `xml:"metadata"`
-		Items []struct {
-			ID    string `xml:"id,attr"`
-			Href  string `xml:"href,attr"`
-			Type  string `xml:"media-type,attr"`
-			Props string `xml:"properties,attr"`
-		} `xml:"manifest>item"`
-		Spine struct {
-			TOC  string `xml:"toc,attr"`
-			Refs []struct {
-				ID string `xml:"idref,attr"`
-			} `xml:"itemref"`
-		} `xml:"spine"`
-	}
-	if err := book.decodeXML(opfPath, &opf); err != nil {
+	ncxPath, err := book.readOPF(opfPath)
+	if err != nil {
 		book.Close()
-		return nil, fmt.Errorf("could not read OPF: %w", err)
+		return nil, err
 	}
 
-	// Extract primary Dublin Core and Calibre metadata
-	firstTrimmed := func(values []string) string {
-		if len(values) == 0 {
-			return ""
-		}
-		return strings.TrimSpace(values[0])
-	}
-	book.Meta["title"] = firstTrimmed(opf.Meta.Title)
-	book.Meta["author"] = strings.Join(opf.Meta.Creator, ", ")
-	book.Meta["language"] = firstTrimmed(opf.Meta.Language)
-	book.Meta["publisher"] = firstTrimmed(opf.Meta.Publisher)
-	book.Meta["identifier"] = firstTrimmed(opf.Meta.ID)
-
-	coverItemID := ""
-	for _, metaTag := range opf.Meta.Metas {
-		switch metaTag.Name {
-		case "cover":
-			coverItemID = metaTag.Content
-		case "calibre:series":
-			book.Meta["series"] = metaTag.Content
-		case "calibre:series_index":
-			book.Meta["series_index"] = metaTag.Content
-		}
-	}
-
-	// Index manifest items and identify CSS, fonts, cover image, and TOC documents
-	hrefByID := map[string]string{}
-	ncxPath := ""
-	navPath := ""
-
-	for _, item := range opf.Items {
-		itemPath, _ := Resolve(opfPath, item.Href)
-		hrefByID[item.ID] = itemPath
-
-		ext := strings.ToLower(path.Ext(itemPath))
-		if FontTypes[ext] != "" {
-			book.Fonts = append(book.Fonts, itemPath)
-		}
-		if item.Type == "text/css" {
-			book.CSS = append(book.CSS, itemPath)
-		}
-		if strings.Contains(item.Props, "cover-image") || (item.ID == coverItemID && strings.HasPrefix(item.Type, "image/")) {
-			book.Cover = itemPath
-		}
-		if strings.Contains(item.Props, "nav") {
-			navPath = itemPath
-		}
-		if item.Type == "application/x-dtbncx+xml" {
-			ncxPath = itemPath
-		}
-	}
-
-	// Build reading order from spine, skipping the EPUB 3 HTML nav document
-	for _, ref := range opf.Spine.Refs {
-		itemPath := hrefByID[ref.ID]
-		if itemPath != "" && itemPath != navPath {
-			book.Spine = append(book.Spine, itemPath)
-		}
-	}
-
-	// Step 4: Load chapter titles from the NCX table of contents if available
-	var toc struct {
-		Points []navPoint `xml:"navMap>navPoint"`
-	}
-	if ncxPath != "" && book.decodeXML(ncxPath, &toc) == nil {
-		var walkNav func([]navPoint)
-		walkNav = func(points []navPoint) {
-			for _, point := range points {
-				targetFile, _ := Resolve(ncxPath, point.Src.Src)
-				// Only keep the first TOC label associated with each file
-				if book.TOC[targetFile] == "" {
-					book.TOC[targetFile] = strings.TrimSpace(point.Label)
-				}
-				walkNav(point.Points)
-			}
-		}
-		walkNav(toc.Points)
+	if ncxPath != "" {
+		book.readNCX(ncxPath)
 	}
 
 	return book, nil
+}
+
+// readContainer locates the OPF package file via META-INF/container.xml.
+func (b *Book) readContainer() (string, error) {
+	var container struct {
+		Root []struct {
+			Path string `xml:"full-path,attr"`
+		} `xml:"rootfiles>rootfile"`
+	}
+	if err := b.decodeXML("META-INF/container.xml", &container); err != nil {
+		return "", fmt.Errorf("could not read container.xml: %w", err)
+	}
+	if len(container.Root) == 0 {
+		return "", fmt.Errorf("could not read container.xml: no rootfile found")
+	}
+	return container.Root[0].Path, nil
 }
 
 // checkEncryption inspects META-INF/encryption.xml.
@@ -261,7 +162,6 @@ func (b *Book) checkEncryption() error {
 		alg := entry.Method.Algorithm
 		isFontObfuscation := alg == "http://www.idpf.org/2008/embedding" ||
 			alg == "http://ns.adobe.com/pdf/enc#RC"
-
 		if !isFontObfuscation {
 			return fmt.Errorf("DRM-protected EPUBs are not supported")
 		}
@@ -274,4 +174,124 @@ func (b *Book) checkEncryption() error {
 	}
 
 	return nil
+}
+
+// readOPF parses the OPF package metadata, manifest items, and spine reading order.
+func (b *Book) readOPF(opfPath string) (ncxPath string, err error) {
+	var opf struct {
+		Meta struct {
+			Title     []string `xml:"title"`
+			Creator   []string `xml:"creator"`
+			Language  []string `xml:"language"`
+			Publisher []string `xml:"publisher"`
+			ID        []string `xml:"identifier"`
+			Metas     []struct {
+				Name    string `xml:"name,attr"`
+				Content string `xml:"content,attr"`
+			} `xml:"meta"`
+		} `xml:"metadata"`
+		Items []struct {
+			ID    string `xml:"id,attr"`
+			Href  string `xml:"href,attr"`
+			Type  string `xml:"media-type,attr"`
+			Props string `xml:"properties,attr"`
+		} `xml:"manifest>item"`
+		Spine struct {
+			TOC  string `xml:"toc,attr"`
+			Refs []struct {
+				ID string `xml:"idref,attr"`
+			} `xml:"itemref"`
+		} `xml:"spine"`
+	}
+	if err := b.decodeXML(opfPath, &opf); err != nil {
+		return "", fmt.Errorf("could not read OPF: %w", err)
+	}
+
+	b.Meta["title"] = firstTrimmed(opf.Meta.Title)
+	b.Meta["author"] = strings.Join(opf.Meta.Creator, ", ")
+	b.Meta["language"] = firstTrimmed(opf.Meta.Language)
+	b.Meta["publisher"] = firstTrimmed(opf.Meta.Publisher)
+	b.Meta["identifier"] = firstTrimmed(opf.Meta.ID)
+
+	coverItemID := ""
+	for _, metaTag := range opf.Meta.Metas {
+		switch metaTag.Name {
+		case "cover":
+			coverItemID = metaTag.Content
+		case "calibre:series":
+			b.Meta["series"] = metaTag.Content
+		case "calibre:series_index":
+			b.Meta["series_index"] = metaTag.Content
+		}
+	}
+
+	hrefByID := make(map[string]string, len(opf.Items))
+	navPath := ""
+
+	for _, item := range opf.Items {
+		itemPath, _ := Resolve(opfPath, item.Href)
+		hrefByID[item.ID] = itemPath
+
+		if FontTypes[strings.ToLower(path.Ext(itemPath))] != "" {
+			b.Fonts = append(b.Fonts, itemPath)
+		}
+		if item.Type == "text/css" {
+			b.CSS = append(b.CSS, itemPath)
+		}
+		if strings.Contains(item.Props, "cover-image") || (item.ID == coverItemID && strings.HasPrefix(item.Type, "image/")) {
+			b.Cover = itemPath
+		}
+		if strings.Contains(item.Props, "nav") {
+			navPath = itemPath
+		}
+		if item.Type == "application/x-dtbncx+xml" {
+			ncxPath = itemPath
+		}
+	}
+
+	// Build reading order from spine, skipping the EPUB 3 HTML nav document.
+	for _, ref := range opf.Spine.Refs {
+		if itemPath := hrefByID[ref.ID]; itemPath != "" && itemPath != navPath {
+			b.Spine = append(b.Spine, itemPath)
+		}
+	}
+
+	return ncxPath, nil
+}
+
+type navPoint struct {
+	Label string `xml:"navLabel>text"`
+	Src   struct {
+		Src string `xml:"src,attr"`
+	} `xml:"content"`
+	Points []navPoint `xml:"navPoint"`
+}
+
+// readNCX populates b.TOC with the first NCX label targeting each spine file.
+func (b *Book) readNCX(ncxPath string) {
+	var toc struct {
+		Points []navPoint `xml:"navMap>navPoint"`
+	}
+	if b.decodeXML(ncxPath, &toc) != nil {
+		return
+	}
+
+	var walkNav func([]navPoint)
+	walkNav = func(points []navPoint) {
+		for _, point := range points {
+			targetFile, _ := Resolve(ncxPath, point.Src.Src)
+			if b.TOC[targetFile] == "" {
+				b.TOC[targetFile] = strings.TrimSpace(point.Label)
+			}
+			walkNav(point.Points)
+		}
+	}
+	walkNav(toc.Points)
+}
+
+func firstTrimmed(values []string) string {
+	if len(values) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(values[0])
 }

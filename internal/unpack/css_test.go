@@ -3,7 +3,7 @@ package unpack
 import "testing"
 
 func TestInsetMarginShorthand(t *testing.T) {
-	sheet := &Sheet{rules: map[string]declarations{}, classes: map[string]bool{}}
+	sheet := NewSheet()
 	sheet.Add(`
 		.one   { margin: 2em }
 		.two   { margin: 0 2em }

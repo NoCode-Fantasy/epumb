@@ -143,7 +143,7 @@ func TestUnpackMessy(t *testing.T) {
 	writeTestZip(t, inPath, messyBookFiles(""))
 	opt := unpack.Options{Map: map[string]string{"extract": "break"}}
 
-	if err := unpack.Unpack(inPath, outDir, opt); err != nil {
+	if _, err := unpack.Unpack(inPath, outDir, opt); err != nil {
 		t.Fatal(err)
 	}
 
@@ -153,7 +153,7 @@ func TestUnpackMessy(t *testing.T) {
 	if !strings.Contains(got, want) || !strings.Contains(got, "[^1]: Footnote text") {
 		t.Errorf("unexpected unpack output:\n%s", got)
 	}
-	if unpack.Unpack(inPath, outDir, opt) == nil {
+	if _, err := unpack.Unpack(inPath, outDir, opt); err == nil {
 		t.Error("existing book.md should not be overwritten")
 	}
 }
@@ -213,7 +213,7 @@ func TestPack(t *testing.T) {
 	firstEPUB := filepath.Join(dir, "1.epub")
 	secondEPUB := filepath.Join(dir, "2.epub")
 	for _, outPath := range []string{firstEPUB, secondEPUB} {
-		if err := pack.Pack(srcDir, outPath, pack.PackOptions{}); err != nil {
+		if _, err := pack.Pack(srcDir, outPath, pack.Options{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -317,7 +317,7 @@ func unpackBody(t *testing.T, body string, extraFiles map[string]string) (bookMD
 	maps.Copy(files, extraFiles)
 	writeTestZip(t, inPath, files)
 
-	if err := unpack.Unpack(inPath, outDir, unpack.Options{}); err != nil {
+	if _, err := unpack.Unpack(inPath, outDir, unpack.Options{}); err != nil {
 		t.Fatal(err)
 	}
 	if entries, err := os.ReadDir(filepath.Join(outDir, "images")); err == nil {
@@ -373,7 +373,7 @@ func TestPackFontSelection(t *testing.T) {
 	os.WriteFile(filepath.Join(srcDir, "book.md"), []byte("---\ntitle: T\n---\n\n## One\n\nText.\n"), 0o644)
 
 	outPath := filepath.Join(dir, "o.epub")
-	if err := pack.Pack(srcDir, outPath, pack.PackOptions{}); err != nil {
+	if _, err := pack.Pack(srcDir, outPath, pack.Options{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -413,7 +413,7 @@ func TestPackZipEntriesAreWellFormed(t *testing.T) {
 	os.WriteFile(filepath.Join(srcDir, "book.md"), []byte("---\ntitle: T\n---\n\n## One\n\nText.\n"), 0o644)
 
 	outPath := filepath.Join(dir, "o.epub")
-	if err := pack.Pack(srcDir, outPath, pack.PackOptions{}); err != nil {
+	if _, err := pack.Pack(srcDir, outPath, pack.Options{}); err != nil {
 		t.Fatal(err)
 	}
 

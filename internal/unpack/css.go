@@ -16,6 +16,14 @@ type Sheet struct {
 	classes map[string]bool         // every class name seen anywhere in CSS
 }
 
+// NewSheet creates an empty CSS stylesheet ready to parse rules.
+func NewSheet() *Sheet {
+	return &Sheet{
+		rules:   map[string]declarations{},
+		classes: map[string]bool{},
+	}
+}
+
 var (
 	commentRe = regexp.MustCompile(`(?s)/\*.*?\*/`)
 	atRuleRe  = regexp.MustCompile(`(?s)@(media|supports)[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}|@font-face\s*\{[^}]*\}|@(import|charset|namespace)[^;]*;`)
@@ -38,22 +46,21 @@ func parseDeclarations(raw string) declarations {
 
 // Add parses raw CSS text and merges simple selectors into the stylesheet.
 func (s *Sheet) Add(css string) {
-	// Strip comments and @-rules before matching simple selector blocks
+	// Strip comments and @-rules before matching simple selector blocks.
 	cleaned := atRuleRe.ReplaceAllString(commentRe.ReplaceAllString(css, ""), "")
 
 	for _, match := range ruleRe.FindAllStringSubmatch(cleaned, -1) {
 		decls := parseDeclarations(match[2])
-		selectors := strings.Split(match[1], ",")
 
-		for _, selector := range selectors {
+		for selector := range strings.SplitSeq(match[1], ",") {
 			selector = strings.TrimSpace(selector)
 
-			// Record all class names even in complex selectors so we don't flag them as "unknown"
+			// Record all class names even in complex selectors so we don't flag them as "unknown".
 			for _, clsMatch := range classRe.FindAllStringSubmatch(selector, -1) {
 				s.classes[clsMatch[1]] = true
 			}
 
-			// Descendant/complex selectors (e.g. "div.x p") are intentionally ignored
+			// Descendant/complex selectors (e.g. "div.x p") are intentionally ignored.
 			if selector == "" || !simpleRe.MatchString(selector) {
 				continue
 			}
@@ -101,6 +108,27 @@ func parseLength(val string) float64 {
 	return 0
 }
 
+// hasInsetMargins reports whether both left and right margins are at least 0.9em.
+func hasInsetMargins(merged declarations) bool {
+	leftMargin := merged["margin-left"]
+	rightMargin := merged["margin-right"]
+	if fields := strings.Fields(merged["margin"]); len(fields) > 0 {
+		// CSS shorthand: 1 value = all sides; 2-3 values = vertical, horizontal[, bottom];
+		// 4 values = top, right, bottom, left.
+		horizontal := fields[min(1, len(fields)-1)]
+		if leftMargin == "" {
+			leftMargin = horizontal
+			if len(fields) == 4 {
+				leftMargin = fields[3]
+			}
+		}
+		if rightMargin == "" {
+			rightMargin = horizontal
+		}
+	}
+	return parseLength(leftMargin) >= 0.9 && parseLength(rightMargin) >= 0.9
+}
+
 // Compute resolves an element's style by combining inherited parent styles, HTML tag defaults,
 // matching stylesheet rules (tag -> .class -> tag.class), and inline style attributes.
 func (s *Sheet) Compute(parent Style, tag string, classes []string, inlineCSS string) Style {
@@ -109,7 +137,6 @@ func (s *Sheet) Compute(parent Style, tag string, classes []string, inlineCSS st
 	style.Inset = false
 	style.Hidden = false
 
-	// Apply default semantic HTML tag formatting
 	switch tag {
 	case "i", "em", "cite", "dfn":
 		style.Italic = true
@@ -119,22 +146,17 @@ func (s *Sheet) Compute(parent Style, tag string, classes []string, inlineCSS st
 		style.Underline = true
 	}
 
-	// Merge declarations in increasing specificity order
+	// Merge declarations in increasing specificity order.
 	merged := declarations{}
-	apply := func(source declarations) {
-		maps.Copy(merged, source)
-	}
-
-	apply(s.rules[tag])
+	maps.Copy(merged, s.rules[tag])
 	for _, cls := range classes {
-		apply(s.rules["."+cls])
+		maps.Copy(merged, s.rules["."+cls])
 	}
 	for _, cls := range classes {
-		apply(s.rules[tag+"."+cls])
+		maps.Copy(merged, s.rules[tag+"."+cls])
 	}
-	apply(parseDeclarations(inlineCSS))
+	maps.Copy(merged, parseDeclarations(inlineCSS))
 
-	// Apply text styling properties
 	if val := merged["font-style"]; val != "" {
 		style.Italic = strings.Contains(val, "italic") || strings.Contains(val, "oblique")
 	}
@@ -156,27 +178,9 @@ func (s *Sheet) Compute(parent Style, tag string, classes []string, inlineCSS st
 
 	style.Float = merged["float"] == "left" || merged["float"] == "right"
 	style.Hidden = merged["display"] == "none"
+	style.Inset = tag != "body" && hasInsetMargins(merged)
 
-	// Detect indented block containers (both left and right margins >= 0.9em)
-	leftMargin := merged["margin-left"]
-	rightMargin := merged["margin-right"]
-	if fields := strings.Fields(merged["margin"]); len(fields) > 0 {
-		// CSS shorthand: 1 value = all sides; 2-3 values = vertical, horizontal[, bottom];
-		// 4 values = top, right, bottom, left
-		horizontal := fields[min(1, len(fields)-1)]
-		if leftMargin == "" {
-			leftMargin = horizontal
-			if len(fields) == 4 {
-				leftMargin = fields[3]
-			}
-		}
-		if rightMargin == "" {
-			rightMargin = horizontal
-		}
-	}
-	style.Inset = tag != "body" && parseLength(leftMargin) >= 0.9 && parseLength(rightMargin) >= 0.9
-
-	//? Floated elements are typically drop caps; preserve surrounding text formatting instead
+	// Floated elements are typically drop caps; preserve surrounding text formatting instead.
 	if style.Float {
 		style.Italic = parent.Italic
 		style.Bold = parent.Bold
