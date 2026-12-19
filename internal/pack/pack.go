@@ -239,6 +239,16 @@ func Pack(inputPath, outputPath string, opt Options) (*Report, error) {
 	}, nil
 }
 
+// assetCompressMethod skips fruitless Deflate trials on already-compressed media formats.
+func assetCompressMethod(mediaType string, data []byte) uint16 {
+	switch mediaType {
+	case "image/jpeg", "image/png", "image/gif", "image/webp", "font/woff", "font/woff2":
+		return zip.Store
+	default:
+		return epub.BestMethod(data)
+	}
+}
+
 func (p *Packer) packImages(inputFS fs.FS, opf *opfBuilder, opt Options, coverOutName string) (coverImgID string, shrunkCount int, err error) {
 	for idx, srcPath := range p.images {
 		outName := p.names[srcPath]
@@ -266,7 +276,7 @@ func (p *Packer) packImages(inputFS fs.FS, opf *opfBuilder, opt Options, coverOu
 			coverImgID = imgID
 		}
 		opf.addManifestItem(imgID, outName, mediaType, props)
-		opf.writer.writeBytes("OEBPS/"+outName, data, epub.BestMethod(data))
+		opf.writer.writeBytes("OEBPS/"+outName, data, assetCompressMethod(mediaType, data))
 	}
 	return coverImgID, shrunkCount, nil
 }
@@ -279,7 +289,7 @@ func packFonts(inputFS fs.FS, opf *opfBuilder, fontFiles []string) error {
 		}
 		mediaType := epub.FontTypes[strings.ToLower(path.Ext(fontName))]
 		opf.addManifestItem(fmt.Sprintf("font%d", idx), "fonts/"+fontName, mediaType, "")
-		opf.writer.writeBytes("OEBPS/fonts/"+fontName, data, epub.BestMethod(data))
+		opf.writer.writeBytes("OEBPS/fonts/"+fontName, data, assetCompressMethod(mediaType, data))
 	}
 	return nil
 }

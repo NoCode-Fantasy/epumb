@@ -918,3 +918,88 @@ func TestNonManifestCoverDescendantCSSAndI18n(t *testing.T) {
 		t.Errorf("expected localized German TOC heading 'Inhalt', got:\n%s", string(tocBytes))
 	}
 }
+
+func TestUnpackEmptyAnchorParagraphIsNotSceneBreak(t *testing.T) {
+	got, _ := unpackBody(t, `<h2>One</h2>
+<p>First paragraph.</p>
+<p><a id="p1"/></p>
+<p><span id="pg2"></span></p>
+<p>Second paragraph.</p>
+<p>&nbsp;</p>
+<p>Third paragraph.</p>
+<p><br/></p>
+<p>Fourth paragraph.</p>`, nil)
+
+	if strings.Contains(got, "First paragraph.\n\n* * *\n\nSecond paragraph.") {
+		t.Errorf("anchor-only <p> must not create a scene break:\n%s", got)
+	}
+	if !strings.Contains(got, "First paragraph.\n\nSecond paragraph.") {
+		t.Errorf("expected adjacent paragraphs without fake break:\n%s", got)
+	}
+	if !strings.Contains(got, "Second paragraph.\n\n* * *\n\nThird paragraph.\n\n* * *\n\nFourth paragraph.") {
+		t.Errorf("intentional <p>&nbsp;</p> and <p><br/></p> breaks must remain:\n%s", got)
+	}
+}
+
+func TestUnpackFootnoteImagesTablesAndOrdinals(t *testing.T) {
+	got, images := unpackBody(t, `<h2>Tarih</h2>
+<p>A<a href="#n1">1</a> B<a href="#n2">2</a> C<a href="#n3">3</a> D<a href="#n4">4</a> E<a href="#n5">5</a> F<a href="#n6">6</a>.</p>
+<aside id="n1"><p>2. Dünya Savaşı sırasında.</p></aside>
+<aside id="n2"><p><a href="#r2">2</a> 2. Dünya Savaşı sırasında.</p></aside>
+<aside id="n3"><p><a href="#r3">3.</a> Noktalı geri bağlantı.</p></aside>
+<aside id="n4"><p><a href="#r4">4</a>. Dışarıda nokta.</p></aside>
+<aside id="n5"><p>Bakınız:</p><p><img src="fig.jpg" alt="Şema"/></p></aside>
+<aside id="n6"><table><tr><th>Yıl</th><th>Olay</th></tr><tr><td>1914</td><td>Başlangıç</td></tr></table></aside>`,
+		map[string]string{"O/fig.jpg": "jpgbytes"})
+
+	if !slices.Equal(images, []string{"fig.jpg"}) {
+		t.Errorf("expected fig.jpg extracted, got %v", images)
+	}
+	for _, want := range []string{
+		"[^1]: 2. Dünya Savaşı sırasında.",
+		"[^2]: 2. Dünya Savaşı sırasında.",
+		"[^3]: Noktalı geri bağlantı.",
+		"[^4]: Dışarıda nokta.",
+		"[^5]: Bakınız:\\\n  ![Şema](images/fig.jpg)",
+		"[^6]: Yıl | Olay\\\n  1914 | Başlangıç",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+}
+
+func TestUnpackPerDocumentCSSScope(t *testing.T) {
+	dir := t.TempDir()
+	inEPUB := filepath.Join(dir, "scoped.epub")
+	workDir := filepath.Join(dir, "work")
+
+	writeTestZip(t, inEPUB, map[string]string{
+		"META-INF/container.xml": `<container><rootfiles><rootfile full-path="O/b.opf"/></rootfiles></container>`,
+		"O/b.opf": `<package><metadata><title>Scoped</title><language>en</language></metadata>
+<manifest>
+  <item id="s1" href="title.css" media-type="text/css"/>
+  <item id="s2" href="book.css" media-type="text/css"/>
+  <item id="p1" href="intro.xhtml" media-type="application/xhtml+xml"/>
+  <item id="p2" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+</manifest>
+<spine><itemref idref="p1"/><itemref idref="p2"/></spine></package>`,
+		"O/title.css": `p { text-align: center }`,
+		"O/book.css":  `.em { font-style: italic }`,
+		"O/intro.xhtml": `<html><head><link rel="stylesheet" href="title.css"/><style>p { font-weight: bold }</style></head>
+<body><h2>Intro</h2><p>Centered bold intro.</p></body></html>`,
+		"O/ch1.xhtml": `<html><head><link rel="stylesheet" href="book.css"/></head>
+<body><h2>Chapter 1</h2><p>Plain <span class="em">prose</span> here.</p></body></html>`,
+	})
+
+	if _, err := unpack.Unpack(inEPUB, workDir, unpack.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	got := readTestFile(t, filepath.Join(workDir, "book.md"))
+	if !strings.Contains(got, "## Intro\n\n::: center\n\n**Centered bold intro.**\n\n:::") {
+		t.Errorf("intro.xhtml should use its own title.css and <style>:\n%s", got)
+	}
+	if !strings.Contains(got, "## Chapter 1\n\nPlain _prose_ here.") {
+		t.Errorf("title.css / intro <style> leaked into ch1.xhtml:\n%s", got)
+	}
+}

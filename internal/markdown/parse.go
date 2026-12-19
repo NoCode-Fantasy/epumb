@@ -6,7 +6,31 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
+
+func isWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r)
+}
+
+// findClosingTicks returns the start index of the first run of exactly tickLen backticks in s, or -1.
+func findClosingTicks(s string, tickLen int) int {
+	for i := 0; i < len(s); {
+		if s[i] != '`' {
+			i++
+			continue
+		}
+		j := i
+		for j < len(s) && s[j] == '`' {
+			j++
+		}
+		if j-i == tickLen {
+			return i
+		}
+		i = j
+	}
+	return -1
+}
 
 var (
 	imgRe      = regexp.MustCompile(`^!\[((?:\\.|[^\]])*)\]\(([^)]+)\)`)
@@ -73,7 +97,7 @@ func ParseInline(src string) (runs []Run, unbalanced bool) {
 		case '`':
 			tickLen := len(rest) - len(strings.TrimLeft(rest, "`"))
 			fence := rest[:tickLen]
-			if end := strings.Index(rest[tickLen:], fence); end >= 0 {
+			if end := findClosingTicks(rest[tickLen:], tickLen); end >= 0 {
 				flushText()
 				code := rest[tickLen : tickLen+end]
 				if len(code) >= 2 && code[0] == ' ' && code[len(code)-1] == ' ' && strings.TrimSpace(code) != "" {
@@ -91,6 +115,21 @@ func ParseInline(src string) (runs []Run, unbalanced bool) {
 
 		case '*', '_':
 			d := rest[0]
+			if d == '_' {
+				runLen := len(rest) - len(strings.TrimLeft(rest, "_"))
+				prevRune, nextRune := rune(0), rune(0)
+				if i > 0 {
+					prevRune, _ = utf8.DecodeLastRuneInString(src[:i])
+				}
+				if runLen < len(rest) {
+					nextRune, _ = utf8.DecodeRuneInString(rest[runLen:])
+				}
+				if isWordRune(prevRune) && isWordRune(nextRune) {
+					text.WriteString(rest[:runLen])
+					i += runLen
+					continue
+				}
+			}
 			triple := len(rest) >= 3 && rest[1] == d && rest[2] == d
 			double := len(rest) >= 2 && rest[1] == d
 			switch {
@@ -208,11 +247,21 @@ func splitTableRow(line string) []string {
 	}
 	var cells []string
 	start := 0
-	for i := 0; i < len(line); i++ {
+	for i := 0; i < len(line); {
+		if line[i] == '`' && !escaped(line, i) {
+			tickLen := len(line[i:]) - len(strings.TrimLeft(line[i:], "`"))
+			if end := findClosingTicks(line[i+tickLen:], tickLen); end >= 0 {
+				i += tickLen + end + tickLen
+				continue
+			}
+			i += tickLen
+			continue
+		}
 		if line[i] == '|' && !escaped(line, i) {
 			cells = append(cells, strings.TrimSpace(line[start:i]))
 			start = i + 1
 		}
+		i++
 	}
 	return append(cells, strings.TrimSpace(line[start:]))
 }
@@ -249,6 +298,7 @@ type mdParser struct {
 	paraStartLine  int
 	pendingKind    BlockKind
 	pendingOrdered bool
+	inTable        bool
 	noteID         string
 	noteLines      []string
 	noteStartLine  int
@@ -348,6 +398,9 @@ func ParseMD(src string) Doc {
 			p.flushNote()
 		}
 
+		wasInTable := p.inTable
+		p.inTable = false
+
 		switch {
 		case line == "":
 			p.flushParagraph()
@@ -425,7 +478,8 @@ func ParseMD(src string) Doc {
 		case strings.HasPrefix(line, "|"):
 			p.flushParagraph()
 			rawCells := splitTableRow(line)
-			inTable := len(p.doc.Blocks) > 0 && p.doc.Blocks[len(p.doc.Blocks)-1].Kind == KindTable
+			inTable := wasInTable && len(p.doc.Blocks) > 0 && p.doc.Blocks[len(p.doc.Blocks)-1].Kind == KindTable
+			p.inTable = true
 			if inTable && isTableDelimiterRow(rawCells) {
 				if tbl := &p.doc.Blocks[len(p.doc.Blocks)-1]; len(tbl.Rows) == 1 {
 					tbl.Header = true

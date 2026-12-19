@@ -12,7 +12,10 @@ import (
 	"golang.org/x/net/html"
 )
 
-var noteLinkTextRe = regexp.MustCompile(`^[\[(]?(\d{1,4}|\*{1,3}|†|‡)[\])]?$`)
+var (
+	noteLinkTextRe = regexp.MustCompile(`^[\[(]?(\d{1,4}|\*{1,3}|†|‡)[\])]?$`)
+	backlinkMarkRe = regexp.MustCompile(`^[\[(]?(\d{1,4}|\*{1,3}|†|‡)[\]).]?$`)
+)
 
 // findNotes scans all spine HTML documents to pair footnote reference links (<a>)
 // with their target footnote block containers.
@@ -122,18 +125,21 @@ func (u *unpacker) resolveNoteTarget(
 	return targetFile, targetBlock
 }
 
-// leadingNoteMarkRe strips a back-link marker that survived as plain text ("1. ", "[1] ", "(2) ", "* ").
-// A bare number without a delimiter is deliberately NOT matched: a note such as
-// "1914 yılında ..." starts with real content. Markers wrapped in an element
-// (<a>1</a>, <sup>1</sup>) are removed from the DOM by stripLeadingBacklink instead.
-var leadingNoteMarkRe = regexp.MustCompile(
-	`^(?:<sup>\\?\[?(?:\d{1,4}|(?:\\\*){1,3}|†|‡)[\]).]?</sup>` +
-		`|\\?\[?(?:(?:\\\*){1,3}|†|‡)[\]).]?` +
-		`|\\?\[?\d{1,4}[\]).])\s*`)
+// leadingNoteMarkRe strips an unambiguous plain-text back-link marker ("[1] ", "(2) ", "2) ", "* ",
+// "<sup>1</sup> "). Bare "N. " (e.g. "2. Dünya Savaşı", "1914. ...") is intentionally NOT matched
+// because ordinal numbers and years start real note prose.
+var (
+	leadingNoteMarkRe = regexp.MustCompile(
+		`^(?:<sup>\\?[\[(]?(?:\d{1,4}|(?:\\\*){1,3}|†|‡)[\]).]?</sup>` +
+			`|\\?[\[(]?(?:(?:\\\*){1,3}|†|‡)[\]).]?` +
+			`|(?:\\?\[|\()\d{1,4}[\])]\.?` +
+			`|\d{1,4}\))\s*`)
+	trailingBacklinkPunctRe = regexp.MustCompile(`^[\]).:]\s+`)
+)
 
 // stripLeadingBacklink removes the leading marker element (<a href="#ref">1</a>, <sup>1</sup>, ...)
 // that most EPUB endnotes start with, so the number is not rendered into the note text.
-func stripLeadingBacklink(note *html.Node) {
+func stripLeadingBacklink(note *html.Node) bool {
 	var first *html.Node
 	each(note, func(n *html.Node) {
 		if first == nil && n.Type == html.TextNode && strings.TrimSpace(n.Data) != "" {
@@ -141,7 +147,7 @@ func stripLeadingBacklink(note *html.Node) {
 		}
 	})
 	if first == nil {
-		return
+		return false
 	}
 
 	// Outermost wrapper (below the note itself) whose entire text is just the marker.
@@ -149,26 +155,28 @@ func stripLeadingBacklink(note *html.Node) {
 	for n := first.Parent; n != nil && n != note; n = n.Parent {
 		isLink := n.Data == "a" && strings.Contains(attr(n, "href"), "#")
 		isWrapper := n.Data == "sup" || n.Data == "span" || n.Data == "strong" || n.Data == "b"
-		if (isLink || isWrapper) && noteLinkTextRe.MatchString(textOf(n)) {
+		if (isLink || isWrapper) && backlinkMarkRe.MatchString(textOf(n)) {
 			marker = n
 		}
 	}
 	if marker != nil && marker.Parent != nil {
 		marker.Parent.RemoveChild(marker)
+		return true
 	}
+	return false
 }
 
-// noteText converts a footnote's HTML node into Markdown text (preserving multi-paragraph line breaks)
-// and returns any image output paths referenced inside the footnote.
+// noteText converts a footnote's HTML node into Markdown text (preserving multi-paragraph line breaks,
+// images, and tables) and returns any image output paths referenced inside the footnote.
 func (u *unpacker) noteText(filePath string, noteNode *html.Node) (string, []string) {
 	// Temporarily unmark this node so the walker processes it instead of skipping it.
 	delete(u.noteBodies, noteNode)
 	defer func() { u.noteBodies[noteNode] = true }()
 
-	stripLeadingBacklink(noteNode)
+	removedBacklink := stripLeadingBacklink(noteNode)
 
-	w := &walker{unpacker: u, file: filePath}
-	w.Block(noteNode, walkContext{})
+	w := &walker{unpacker: u, file: filePath, sheet: u.sheetFor(filePath)}
+	w.Block(noteNode, walkContext{style: Style{Size: 1}})
 
 	imgMap := map[string]bool{}
 	collectBlockImages(w.blocks, imgMap)
@@ -179,8 +187,21 @@ func (u *unpacker) noteText(filePath string, noteNode *html.Node) (string, []str
 
 	var parts []string
 	for _, block := range w.blocks {
-		if len(block.Runs) > 0 {
-			parts = append(parts, strings.ReplaceAll(markdown.InlineMD(block.Runs), "\\\n", " "))
+		switch block.Kind {
+		case markdown.KindImage:
+			parts = append(parts, markdown.InlineMD([]markdown.Run{{Img: block.Src, Alt: block.Alt}}))
+		case markdown.KindTable:
+			for _, row := range block.Rows {
+				cells := make([]string, len(row))
+				for i, cell := range row {
+					cells[i] = strings.ReplaceAll(markdown.InlineMD(cell), "\\\n", " ")
+				}
+				parts = append(parts, strings.Join(cells, " | "))
+			}
+		default:
+			if len(block.Runs) > 0 {
+				parts = append(parts, strings.ReplaceAll(markdown.InlineMD(block.Runs), "\\\n", " "))
+			}
 		}
 	}
 
@@ -190,6 +211,10 @@ func (u *unpacker) noteText(filePath string, noteNode *html.Node) (string, []str
 		text = markdown.EscapeText(textOf(noteNode))
 	}
 
-	// Strip a leftover plain-text marker (e.g., "1. ", "[1] ").
+	if removedBacklink {
+		// Strip only a leftover separator right after a removed backlink (e.g. "<a href='#r'>1</a>. Text").
+		return trailingBacklinkPunctRe.ReplaceAllString(text, ""), imgs
+	}
+	// Strip a leftover unambiguous plain-text marker (e.g., "[1] ", "(1) ", "1) ").
 	return leadingNoteMarkRe.ReplaceAllString(text, ""), imgs
 }

@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // EscapeText escapes Markdown-significant punctuation so literal characters survive round-trips.
@@ -61,7 +62,7 @@ func guardBlockStart(line string) string {
 // InlineMD serializes a slice of Runs into inline Markdown syntax.
 func InlineMD(runs []Run) string {
 	var b strings.Builder
-	for _, r := range runs {
+	for idx, r := range runs {
 		switch {
 		case r.Img != "":
 			fmt.Fprintf(&b, "![%s](%s)", escapeAlt(r.Alt), r.Img)
@@ -80,6 +81,29 @@ func InlineMD(runs []Run) string {
 			leadIdx := strings.Index(r.Text, core)
 			b.WriteString(r.Text[:leadIdx])
 
+			italicDelim := "_"
+			if r.I && !r.B && !r.U && !r.Sup && !r.Sub {
+				firstCore, _ := utf8.DecodeRuneInString(core)
+				lastCore, _ := utf8.DecodeLastRuneInString(core)
+				prevWord := false
+				if leadIdx == 0 && b.Len() > 0 {
+					prevRune, _ := utf8.DecodeLastRuneInString(b.String())
+					prevWord = isWordRune(prevRune)
+				}
+				nextWord := false
+				if leadIdx+len(core) == len(r.Text) && idx+1 < len(runs) {
+					nxt := runs[idx+1]
+					if nxt.Img == "" && nxt.Note == "" && !nxt.Code && nxt.Text != "\n" &&
+						!nxt.U && !nxt.Sup && !nxt.Sub && !nxt.B && !nxt.I {
+						nextRune, _ := utf8.DecodeRuneInString(nxt.Text)
+						nextWord = isWordRune(nextRune)
+					}
+				}
+				if (prevWord && isWordRune(firstCore)) || (isWordRune(lastCore) && nextWord) {
+					italicDelim = "*"
+				}
+			}
+
 			tags := [...]struct {
 				on          bool
 				open, close string
@@ -88,7 +112,7 @@ func InlineMD(runs []Run) string {
 				{r.Sup, "<sup>", "</sup>"},
 				{r.Sub, "<sub>", "</sub>"},
 				{r.B, "**", "**"},
-				{r.I, "_", "_"},
+				{r.I, italicDelim, italicDelim},
 			}
 			for _, t := range tags {
 				if t.on {
@@ -116,8 +140,41 @@ func InlineMD(runs []Run) string {
 	return strings.Join(lines, "\n")
 }
 
+// formatTableCell formats a table cell, escaping "|" outside inline code spans while leaving
+// backtick code spans untouched so literal pipes inside code round-trip cleanly.
 func formatTableCell(runs []Run) string {
-	return strings.ReplaceAll(strings.ReplaceAll(InlineMD(runs), "\\\n", " "), "|", `\|`)
+	s := strings.ReplaceAll(InlineMD(runs), "\\\n", " ")
+	if !strings.Contains(s, "|") {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] == '\\' && i+1 < len(s) {
+			b.WriteString(s[i : i+2])
+			i += 2
+			continue
+		}
+		if s[i] == '`' {
+			tickLen := len(s[i:]) - len(strings.TrimLeft(s[i:], "`"))
+			if end := findClosingTicks(s[i+tickLen:], tickLen); end >= 0 {
+				next := i + tickLen + end + tickLen
+				b.WriteString(s[i:next])
+				i = next
+				continue
+			}
+			b.WriteString(s[i : i+tickLen])
+			i += tickLen
+			continue
+		}
+		if s[i] == '|' {
+			b.WriteString(`\|`)
+		} else {
+			b.WriteByte(s[i])
+		}
+		i++
+	}
+	return b.String()
 }
 
 // WriteBlocks serializes Blocks into Markdown, grouping adjacent blocks with the same Wrap into one ::: fence.

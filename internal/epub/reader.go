@@ -11,12 +11,33 @@ import (
 	"io"
 	"net/url"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
 
 	"golang.org/x/net/html"
 )
+
+var (
+	selfCloseRe = regexp.MustCompile(`<([A-Za-z][\w:-]*)((?:\s[^<>]*?)?)\s*/>`)
+	voidTags    = map[string]bool{
+		"br": true, "img": true, "hr": true, "meta": true,
+		"link": true, "input": true, "col": true, "wbr": true,
+	}
+)
+
+// ParseXHTML expands self-closing non-void XHTML tags (e.g. <title/>, <a id="x"/>) before lenient HTML5 parsing.
+func ParseXHTML(data []byte) (*html.Node, error) {
+	expanded := selfCloseRe.ReplaceAllFunc(data, func(match []byte) []byte {
+		g := selfCloseRe.FindSubmatch(match)
+		if voidTags[strings.ToLower(string(g[1]))] {
+			return match
+		}
+		return fmt.Appendf(nil, "<%s%s></%s>", g[1], g[2], g[1])
+	})
+	return html.Parse(bytes.NewReader(expanded))
+}
 
 const maxFileSize = 64 << 20 // 64 MB safety cap per archived entry
 
@@ -325,7 +346,7 @@ func (b *Book) readNav(navPath string) {
 	if err != nil {
 		return
 	}
-	doc, err := html.Parse(bytes.NewReader(data))
+	doc, err := ParseXHTML(data)
 	if err != nil {
 		return
 	}

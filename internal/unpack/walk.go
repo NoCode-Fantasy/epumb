@@ -1,10 +1,8 @@
-// walk.go: XHTML parsing, lightweight DOM helpers, and DOM-to-Markdown Block/Run conversion.
+// walk.go: Lightweight DOM helpers and DOM-to-Markdown Block/Run conversion.
 package unpack
 
 import (
-	"bytes"
 	"epubmd/internal/markdown"
-	"fmt"
 	"regexp"
 	"strings"
 
@@ -12,11 +10,6 @@ import (
 )
 
 var (
-	selfCloseRe = regexp.MustCompile(`<([A-Za-z][\w:-]*)((?:\s[^<>]*?)?)\s*/>`)
-	voidTags    = map[string]bool{
-		"br": true, "img": true, "hr": true, "meta": true,
-		"link": true, "input": true, "col": true, "wbr": true,
-	}
 	blockTags = map[string]bool{
 		"address": true, "article": true, "aside": true, "blockquote": true, "body": true,
 		"center": true, "dd": true, "div": true, "dl": true, "dt": true, "figcaption": true,
@@ -27,18 +20,6 @@ var (
 	sceneBreakRe           = regexp.MustCompile(`^[\s*⁂⁑•·~◊♦❖✻✦—–\-#_=+o○●]+$`)
 	invisibleCharsReplacer = strings.NewReplacer("\u00ad", "", "\u00a0", " ", "\u200b", "")
 )
-
-// parseXHTML expands self-closing non-void XHTML tags (e.g. <a id="x"/>) before lenient HTML5 parsing.
-func parseXHTML(data []byte) (*html.Node, error) {
-	expanded := selfCloseRe.ReplaceAllFunc(data, func(match []byte) []byte {
-		g := selfCloseRe.FindSubmatch(match)
-		if voidTags[strings.ToLower(string(g[1]))] {
-			return match
-		}
-		return fmt.Appendf(nil, "<%s%s></%s>", g[1], g[2], g[1])
-	})
-	return html.Parse(bytes.NewReader(expanded))
-}
 
 func attr(node *html.Node, key string) string {
 	for _, a := range node.Attr {
@@ -121,6 +102,7 @@ func (c walkContext) pushAncestor(node *html.Node) walkContext {
 type walker struct {
 	unpacker *unpacker
 	file     string
+	sheet    *Sheet
 	blocks   []markdown.Block
 }
 
@@ -257,14 +239,14 @@ func (w *walker) inline(node *html.Node, ctx walkContext, sup, sub bool, runs *[
 
 func (w *walker) computeStyle(node *html.Node, ctx walkContext) (computed Style, action string, visible bool) {
 	classes := strings.Fields(attr(node, "class"))
-	computed = w.unpacker.sheet.ComputeWithAncestors(ctx.style, ctx.ancestors, node.Data, classes, attr(node, "style"))
+	computed = w.sheet.ComputeWithAncestors(ctx.style, ctx.ancestors, node.Data, classes, attr(node, "style"))
 
 	for _, cls := range classes {
 		if mapped := w.unpacker.opt.Map[cls]; mapped != "" {
 			action = mapped
 			continue
 		}
-		if !w.unpacker.sheet.classes[cls] && (node.Data == "p" || node.Data == "div" || node.Data == "span") {
+		if !w.sheet.classes[cls] && (node.Data == "p" || node.Data == "div" || node.Data == "span") {
 			stat := w.unpacker.unknown[cls]
 			if stat == nil {
 				r := []rune(textOf(node))
@@ -357,9 +339,35 @@ func (w *walker) Block(node *html.Node, ctx walkContext) {
 	}
 	w.paragraph(runs, childCtx, markdown.KindParagraph)
 
-	if len(w.blocks) == blocksBefore && !sawChildBlock && (node.Data == "p" || sawLineBreak) {
+	if len(w.blocks) == blocksBefore && !sawChildBlock && isEmptyBreakNode(node, sawLineBreak) {
 		w.blocks = append(w.blocks, markdown.Block{Kind: markdown.KindBreak})
 	}
+}
+
+// isEmptyBreakNode returns true when an element that produced no content represents an intentional
+// blank-line scene break (e.g. <p>&nbsp;</p>, <p><br/></p>, <p></p>), while ignoring anchor-only
+// or hidden-element paragraphs such as <p><a id="p1"/></p>.
+func isEmptyBreakNode(node *html.Node, sawLineBreak bool) bool {
+	if sawLineBreak {
+		return true
+	}
+	if node.Data != "p" {
+		return false
+	}
+	hasElement, hasBreakOrNBSP := false, false
+	for c := node.FirstChild; c != nil; c = c.NextSibling {
+		each(c, func(n *html.Node) {
+			if n.Type == html.ElementNode {
+				hasElement = true
+				if n.Data == "br" {
+					hasBreakOrNBSP = true
+				}
+			} else if n.Type == html.TextNode && strings.ContainsRune(n.Data, '\u00a0') {
+				hasBreakOrNBSP = true
+			}
+		})
+	}
+	return hasBreakOrNBSP || !hasElement
 }
 
 func (w *walker) walkPre(node *html.Node, ctx walkContext) {
@@ -422,7 +430,7 @@ func (w *walker) walkListItem(node *html.Node, ctx walkContext) {
 			continue
 		}
 		flushInline()
-		sub := &walker{unpacker: w.unpacker, file: w.file}
+		sub := &walker{unpacker: w.unpacker, file: w.file, sheet: w.sheet}
 		sub.Block(c, ctx)
 		for _, b := range sub.blocks {
 			switch b.Kind {

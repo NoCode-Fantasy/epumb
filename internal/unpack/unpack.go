@@ -92,7 +92,7 @@ type footnoteItem struct {
 type unpacker struct {
 	book       *epub.Book
 	opt        Options
-	sheet      *Sheet
+	sheets     map[string]*Sheet // per-spine-file CSS rules
 	outDir     string
 	images     map[string]string // archive zip path -> images/name
 	usedNames  map[string]bool
@@ -101,6 +101,13 @@ type unpacker struct {
 	noteRefs   map[*html.Node]string // <a> element -> footnote ID
 	noteBodies map[*html.Node]bool   // target footnote blocks (skipped in main body flow)
 	noteList   []footnoteItem
+}
+
+func (u *unpacker) sheetFor(filePath string) *Sheet {
+	if s := u.sheets[filePath]; s != nil {
+		return s
+	}
+	return NewSheet()
 }
 
 // Unpack extracts an EPUB file into a clean Markdown folder structure.
@@ -121,7 +128,7 @@ func Unpack(inputPath, outputDir string, opt Options) (*Report, error) {
 		book:       book,
 		opt:        opt,
 		outDir:     outputDir,
-		sheet:      NewSheet(),
+		sheets:     map[string]*Sheet{},
 		images:     map[string]string{},
 		usedNames:  map[string]bool{},
 		unknown:    map[string]*classStat{},
@@ -159,15 +166,9 @@ func Unpack(inputPath, outputDir string, opt Options) (*Report, error) {
 	return u.buildReport(mdPath, mainBlocks, imageCount, fontCount, removedNames), nil
 }
 
-// loadDocuments loads external CSS, parses spine XHTML documents, detects footnotes,
-// and ingests inline <style> blocks.
+// loadDocuments parses spine XHTML documents, detects footnotes, and builds a scoped CSS
+// stylesheet per spine file from its linked stylesheets and inline <style> blocks.
 func (u *unpacker) loadDocuments() (map[string]*html.Node, error) {
-	for _, cssPath := range u.book.CSS {
-		if data, err := u.book.Read(cssPath); err == nil {
-			u.sheet.Add(string(data))
-		}
-	}
-
 	docs := make(map[string]*html.Node, len(u.book.Spine))
 	for _, filePath := range u.book.Spine {
 		data, err := u.book.Read(filePath)
@@ -178,7 +179,7 @@ func (u *unpacker) loadDocuments() (map[string]*html.Node, error) {
 		if !utf8.Valid(data) {
 			u.warn = append(u.warn, "file is not valid UTF-8, characters may be corrupted: "+filePath)
 		}
-		doc, err := parseXHTML(data)
+		doc, err := epub.ParseXHTML(data)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", filePath, err)
 		}
@@ -187,17 +188,97 @@ func (u *unpacker) loadDocuments() (map[string]*html.Node, error) {
 
 	u.findNotes(docs)
 
+	// Check whether any spine document explicitly links stylesheets via <link rel="stylesheet">.
+	// If none do (e.g. minimal EPUBs), fall back to loading all manifest CSS files per document.
+	anyLinkedCSS := false
 	for _, filePath := range u.book.Spine {
-		if doc := docs[filePath]; doc != nil {
-			each(doc, func(node *html.Node) {
-				if node.Type == html.ElementNode && node.Data == "style" && node.FirstChild != nil {
-					u.sheet.Add(node.FirstChild.Data)
-				}
-			})
+		if doc := docs[filePath]; doc != nil && docHasStylesheetLink(doc) {
+			anyLinkedCSS = true
+			break
 		}
 	}
 
+	cssCache := map[string]string{}
+	readCSS := func(cssPath string) string {
+		if cached, ok := cssCache[cssPath]; ok {
+			return cached
+		}
+		data, err := u.book.Read(cssPath)
+		if err != nil {
+			cssCache[cssPath] = ""
+			return ""
+		}
+		cssCache[cssPath] = string(data)
+		return cssCache[cssPath]
+	}
+
+	for _, filePath := range u.book.Spine {
+		doc := docs[filePath]
+		if doc == nil {
+			continue
+		}
+		sheet := NewSheet()
+		if !anyLinkedCSS {
+			for _, cssPath := range u.book.CSS {
+				if css := readCSS(cssPath); css != "" {
+					sheet.Add(css)
+				}
+			}
+		}
+		each(doc, func(node *html.Node) {
+			if node.Type != html.ElementNode {
+				return
+			}
+			switch node.Data {
+			case "link":
+				if isStylesheetLink(node) {
+					if href := strings.TrimSpace(attr(node, "href")); href != "" {
+						cssPath, _ := epub.Resolve(filePath, href)
+						if css := readCSS(cssPath); css != "" {
+							sheet.Add(css)
+						}
+					}
+				}
+			case "style":
+				if css := rawText(node); css != "" {
+					sheet.Add(css)
+				}
+			}
+		})
+		u.sheets[filePath] = sheet
+	}
+
 	return docs, nil
+}
+
+func isStylesheetLink(node *html.Node) bool {
+	if node.Type != html.ElementNode || node.Data != "link" {
+		return false
+	}
+	if slices.Contains(strings.Fields(strings.ToLower(attr(node, "rel"))), "stylesheet") {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(attr(node, "type")), "text/css")
+}
+
+func docHasStylesheetLink(doc *html.Node) bool {
+	found := false
+	each(doc, func(node *html.Node) {
+		if !found && isStylesheetLink(node) {
+			found = true
+		}
+	})
+	return found
+}
+
+func rawText(node *html.Node) string {
+	var b strings.Builder
+	for c := node.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type == html.TextNode {
+			b.WriteString(c.Data)
+		}
+	}
+	return b.String()
 }
 
 func isLikelyCoverPage(filePath, imgSrc string) bool {
@@ -224,7 +305,7 @@ func (u *unpacker) extractSections(docs map[string]*html.Node, coverName *string
 			continue
 		}
 
-		w := &walker{unpacker: u, file: filePath}
+		w := &walker{unpacker: u, file: filePath, sheet: u.sheetFor(filePath)}
 		w.Block(bodyNode, walkContext{style: Style{Size: 1}})
 
 		// Promote a non-manifest opening cover page (e.g. cover.xhtml or Calibre titlepage.xhtml with 1 image).

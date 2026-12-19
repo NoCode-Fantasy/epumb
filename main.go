@@ -12,7 +12,7 @@ import (
 	"strings"
 )
 
-const version = "dev"
+var version = "dev"
 
 const usage = `usage:
   epubmd unpack [options] book.epub [output_dir]
@@ -165,7 +165,10 @@ func runPack(flags *flag.FlagSet, args []string) error {
 		if err != nil {
 			return err
 		}
-		outputPath = strings.TrimSuffix(absPath, ".zip") + ".clean.epub"
+		if strings.EqualFold(filepath.Ext(absPath), ".zip") {
+			absPath = absPath[:len(absPath)-len(".zip")]
+		}
+		outputPath = absPath + ".clean.epub"
 	}
 
 	report, err := pack.Pack(inputPath, outputPath, options)
