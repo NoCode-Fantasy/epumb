@@ -85,3 +85,42 @@ func TestRecompressJPEGSkipsRotatedAndTinySavings(t *testing.T) {
 		t.Error("invalid JPEG should return false")
 	}
 }
+
+func TestJPEGMetaHandlesFFFillBytes(t *testing.T) {
+	data := generateNoiseJPEG(t)
+
+	// Insert multiple 0xFF fill bytes before APP2 (ICC) and APP1 (EXIF Orientation = 6).
+	iccSeg := append([]byte{0xff, 0xff, 0xff, 0xe2, 0, 14}, "ICC_PROFILE\x00"...)
+	withICC := append(append([]byte{0xff, 0xd8}, iccSeg...), data[2:]...)
+	icc, rotated := jpegMeta(withICC)
+	wantICC := append([]byte{0xff, 0xe2, 0, 14}, "ICC_PROFILE\x00"...)
+	if rotated || !bytes.Equal(icc, wantICC) {
+		t.Fatalf("ICC with fill bytes: icc=%x rotated=%v, want %x false", icc, rotated, wantICC)
+	}
+
+	tiff := make([]byte, 22)
+	copy(tiff[0:4], []byte{'I', 'I', 0x2a, 0x00})
+	binary.LittleEndian.PutUint32(tiff[4:8], 8)
+	binary.LittleEndian.PutUint16(tiff[8:10], 1)
+	binary.LittleEndian.PutUint16(tiff[10:12], 0x0112)
+	binary.LittleEndian.PutUint16(tiff[12:14], 3)
+	binary.LittleEndian.PutUint32(tiff[14:18], 1)
+	binary.LittleEndian.PutUint16(tiff[18:20], 6)
+	exifPayload := append([]byte("Exif\x00\x00"), tiff...)
+	app1 := make([]byte, 6+len(exifPayload))
+	app1[0], app1[1], app1[2], app1[3] = 0xff, 0xff, 0xff, 0xe1
+	binary.BigEndian.PutUint16(app1[4:6], uint16(2+len(exifPayload)))
+	copy(app1[6:], exifPayload)
+
+	rotatedBytes := append(append([]byte{0xff, 0xd8}, app1...), data[2:]...)
+	if _, ok := recompressJPEG(rotatedBytes, 50); ok {
+		t.Error("EXIF-rotated JPEG with 0xFF fill bytes must not be recompressed")
+	}
+
+	// Bogus TIFF magic should not be treated as rotated.
+	badTIFF := append([]byte(nil), tiff...)
+	badTIFF[2] = 0x99
+	if exifRotated(badTIFF) {
+		t.Error("invalid TIFF magic should return false")
+	}
+}

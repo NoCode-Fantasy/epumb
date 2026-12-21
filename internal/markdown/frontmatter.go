@@ -77,6 +77,14 @@ func Unquote(s string) string {
 	return s
 }
 
+func isSafeFrontmatterKey(key string) bool {
+	if key == "" || key == "---" || strings.HasPrefix(key, "-") || strings.HasPrefix(key, "#") ||
+		strings.ContainsAny(key, " \t\r\n") || strings.Contains(key, ": ") || strings.HasSuffix(key, ":") {
+		return false
+	}
+	return true
+}
+
 // WriteFrontmatter serializes meta into a YAML frontmatter block delimited by "---".
 func WriteFrontmatter(b *strings.Builder, meta Meta) {
 	b.WriteString("---\n")
@@ -114,7 +122,7 @@ func WriteFrontmatter(b *strings.Builder, meta Meta) {
 	}
 	var extra []string
 	for key := range meta {
-		if !written[key] && len(meta[key]) > 0 {
+		if !written[key] && len(meta[key]) > 0 && isSafeFrontmatterKey(key) {
 			extra = append(extra, key)
 		}
 	}

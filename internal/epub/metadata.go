@@ -45,6 +45,22 @@ func isIgnoredMetaKey(key string) bool {
 	return ignoredMetaNames[k] || strings.HasPrefix(k, "rendition:") || strings.HasPrefix(k, "ibooks:")
 }
 
+func isValidMetaKey(key string) bool {
+	if key == "" || key == "---" || strings.HasPrefix(key, "-") || strings.HasPrefix(key, "#") ||
+		strings.HasPrefix(key, ":") || strings.HasSuffix(key, ":") {
+		return false
+	}
+	for i := range len(key) {
+		ch := key[i]
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') ||
+			ch == '.' || ch == '-' || ch == '_' || ch == ':' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 // extractMetadata populates b.Meta from the OPF <metadata> block and returns the EPUB 2 cover item ID if present.
 func (b *Book) extractMetadata(meta opfMetadata, uniqueIDAttr string) (coverItemID string) {
 	refines := map[string]map[string]string{}
@@ -115,8 +131,9 @@ func (b *Book) extractMetadata(meta opfMetadata, uniqueIDAttr string) (coverItem
 				continue
 			}
 			if e.Name != "" {
+				name := strings.TrimSpace(e.Name)
 				c := strings.TrimSpace(e.Content)
-				switch e.Name {
+				switch name {
 				case "cover":
 					coverItemID = c
 				case "calibre:series":
@@ -124,18 +141,19 @@ func (b *Book) extractMetadata(meta opfMetadata, uniqueIDAttr string) (coverItem
 				case "calibre:series_index":
 					addUnique("series_index", c)
 				default:
-					if !isIgnoredMetaKey(e.Name) {
-						addUnique(e.Name, c)
+					if isValidMetaKey(name) && !isIgnoredMetaKey(name) {
+						addUnique(name, c)
 					}
 				}
 			} else if e.Prop != "" {
-				if e.Prop == "belongs-to-collection" && val != "" {
+				prop := strings.TrimSpace(e.Prop)
+				if prop == "belongs-to-collection" && val != "" {
 					ct := strings.ToLower(refines[e.ID]["collection-type"])
 					if epub3Series == "" && (ct == "" || ct == "series") {
 						epub3Series, epub3SeriesIdx = val, refines[e.ID]["group-position"]
 					}
-				} else if !isIgnoredMetaKey(e.Prop) {
-					addUnique(e.Prop, val)
+				} else if isValidMetaKey(prop) && !isIgnoredMetaKey(prop) {
+					addUnique(prop, val)
 				}
 			}
 

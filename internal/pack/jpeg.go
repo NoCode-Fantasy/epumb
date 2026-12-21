@@ -17,7 +17,7 @@ const maxImagePixels = 50_000_000
 // Any embedded ICC color profile segments are preserved in the recompressed output.
 func recompressJPEG(data []byte, quality int) ([]byte, bool) {
 	cfg, err := jpeg.DecodeConfig(bytes.NewReader(data))
-	if err != nil || cfg.ColorModel == color.CMYKModel || cfg.Width*cfg.Height > maxImagePixels {
+	if err != nil || cfg.ColorModel == color.CMYKModel || cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
 		return nil, false
 	}
 
@@ -50,24 +50,48 @@ func recompressJPEG(data []byte, quality int) ([]byte, bool) {
 // jpegMeta scans JPEG APP markers before Start-Of-Scan (0xFFDA) to extract ICC profile
 // segments (APP2) and check if an EXIF orientation tag (APP1) rotates the image.
 func jpegMeta(data []byte) (icc []byte, rotated bool) {
+	if len(data) < 2 || data[0] != 0xff || data[1] != 0xd8 {
+		return nil, false
+	}
 	pos := 2 // skip SOI marker
-	for pos+4 <= len(data) && data[pos] == 0xff && data[pos+1] != 0xda {
-		segLen := int(binary.BigEndian.Uint16(data[pos+2:]))
-		if segLen < 2 || pos+2+segLen > len(data) {
+	for pos < len(data) {
+		if data[pos] != 0xff {
 			break
 		}
-
-		marker := data[pos+1]
-		payload := data[pos+4 : pos+2+segLen]
+		// Skip any repeated 0xFF fill bytes allowed before a marker code.
+		for pos < len(data) && data[pos] == 0xff {
+			pos++
+		}
+		if pos >= len(data) {
+			break
+		}
+		marker := data[pos]
+		pos++
+		if marker == 0xda || marker == 0xd9 { // SOS or EOI
+			break
+		}
+		// Standalone markers without a length field.
+		if marker == 0x01 || (marker >= 0xd0 && marker <= 0xd8) {
+			continue
+		}
+		if pos+2 > len(data) {
+			break
+		}
+		segLen := int(binary.BigEndian.Uint16(data[pos:]))
+		if segLen < 2 || pos+segLen > len(data) {
+			break
+		}
+		payload := data[pos+2 : pos+segLen]
 
 		if marker == 0xe2 && bytes.HasPrefix(payload, []byte("ICC_PROFILE\x00")) {
-			icc = append(icc, data[pos:pos+2+segLen]...)
+			icc = append(icc, 0xff, 0xe2)
+			icc = append(icc, data[pos:pos+segLen]...)
 		}
 		if marker == 0xe1 && bytes.HasPrefix(payload, []byte("Exif\x00\x00")) && exifRotated(payload[6:]) {
 			rotated = true
 		}
 
-		pos += 2 + segLen
+		pos += segLen
 	}
 	return icc, rotated
 }
@@ -78,9 +102,14 @@ func exifRotated(tiff []byte) bool {
 		return false
 	}
 
-	var order binary.ByteOrder = binary.BigEndian
-	if tiff[0] == 'I' {
+	var order binary.ByteOrder
+	switch {
+	case bytes.Equal(tiff[:4], []byte{'I', 'I', 0x2a, 0x00}):
 		order = binary.LittleEndian
+	case bytes.Equal(tiff[:4], []byte{'M', 'M', 0x00, 0x2a}):
+		order = binary.BigEndian
+	default:
+		return false
 	}
 
 	ifdOffset := int(order.Uint32(tiff[4:]))

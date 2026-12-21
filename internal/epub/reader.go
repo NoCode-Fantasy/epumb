@@ -12,7 +12,6 @@ import (
 	"path"
 	"slices"
 	"strings"
-	"unicode"
 
 	"golang.org/x/net/html"
 )
@@ -178,16 +177,68 @@ var FontTypes = map[string]string{
 	".woff2": "font/woff2",
 }
 
-// SafeName restricts a filename stem to letters, digits, '-' and '_'.
+var imageExtsByMIME = map[string]string{
+	"image/jpeg":    ".jpg",
+	"image/jpg":     ".jpg",
+	"image/png":     ".png",
+	"image/gif":     ".gif",
+	"image/svg+xml": ".svg",
+	"image/webp":    ".webp",
+}
+
+func normalizeMediaType(raw string) string {
+	mt, _, _ := strings.Cut(raw, ";")
+	return strings.ToLower(strings.TrimSpace(mt))
+}
+
+// ImageExtForMIME returns a canonical lowercase extension (e.g. ".jpg") for supported EPUB image MIME types.
+func ImageExtForMIME(mime string) string {
+	return imageExtsByMIME[normalizeMediaType(mime)]
+}
+
+var rtlLangs = map[string]bool{
+	"ar": true, "he": true, "iw": true, "fa": true, "ur": true,
+	"yi": true, "ps": true, "sd": true, "ckb": true, "dv": true,
+}
+
+// IsRTL reports whether the book should be treated as right-to-left based on explicit direction or language.
+func IsRTL(direction, lang string) bool {
+	if dir := strings.ToLower(strings.TrimSpace(direction)); dir != "" {
+		return dir == "rtl"
+	}
+	lang = strings.ToLower(strings.TrimSpace(lang))
+	if strings.HasPrefix(lang, "ku-arab") {
+		return true
+	}
+	primary, _, _ := strings.Cut(lang, "-")
+	return rtlLangs[primary]
+}
+
+var windowsReservedNames = map[string]bool{
+	"con": true, "prn": true, "aux": true, "nul": true,
+	"com1": true, "com2": true, "com3": true, "com4": true, "com5": true,
+	"com6": true, "com7": true, "com8": true, "com9": true,
+	"lpt1": true, "lpt2": true, "lpt3": true, "lpt4": true, "lpt5": true,
+	"lpt6": true, "lpt7": true, "lpt8": true, "lpt9": true,
+}
+
+func isASCIISafeNameRune(r rune) bool {
+	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_'
+}
+
+// SafeName restricts a filename stem to ASCII letters, digits, '-' and '_', and avoids Windows reserved device names.
 func SafeName(s string) string {
 	cleaned := strings.Map(func(r rune) rune {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_' {
+		if isASCIISafeNameRune(r) {
 			return r
 		}
 		return '_'
 	}, s)
 	if cleaned == "" {
 		return "file"
+	}
+	if windowsReservedNames[strings.ToLower(cleaned)] {
+		return "_" + cleaned
 	}
 	return cleaned
 }
@@ -206,15 +257,16 @@ func UniqueName(used map[string]bool, stem, ext string) string {
 
 // Book holds the parsed metadata and file references of an opened EPUB archive.
 type Book struct {
-	Files     map[string]*zip.File
-	Meta      map[string][]string
-	Spine     []string
-	CSS       []string
-	Cover     string
-	Fonts     []string
-	Scrambled map[string]bool   // obfuscated fonts listed in encryption.xml
-	TOC       map[string]string // zip file path -> first TOC label
-	closer    io.Closer
+	Files      map[string]*zip.File
+	MediaTypes map[string]string // archive path -> normalized manifest media-type
+	Meta       map[string][]string
+	Spine      []string
+	CSS        []string
+	Cover      string
+	Fonts      []string
+	Scrambled  map[string]bool   // obfuscated fonts listed in encryption.xml
+	TOC        map[string]string // zip file path -> first TOC label
+	closer     io.Closer
 }
 
 // MetaValue returns the first metadata value for key, or "" if absent.
@@ -306,15 +358,20 @@ func newBook(zipReader *zip.Reader, closer io.Closer) (*Book, error) {
 	}
 
 	book := &Book{
-		Files:     make(map[string]*zip.File, len(zipReader.File)),
-		Meta:      map[string][]string{},
-		TOC:       map[string]string{},
-		Scrambled: map[string]bool{},
-		closer:    closer,
+		Files:      make(map[string]*zip.File, len(zipReader.File)),
+		MediaTypes: map[string]string{},
+		Meta:       map[string][]string{},
+		TOC:        map[string]string{},
+		Scrambled:  map[string]bool{},
+		closer:     closer,
 	}
 	for _, file := range zipReader.File {
 		cleanName := path.Clean(strings.ReplaceAll(file.Name, "\\", "/"))
+		trimmed := strings.TrimPrefix(cleanName, "/")
 		book.Files[cleanName] = file
+		if trimmed != cleanName {
+			book.Files[trimmed] = file
+		}
 		if cleanName != file.Name {
 			book.Files[file.Name] = file
 		}
@@ -364,7 +421,7 @@ func (b *Book) readContainer() (string, error) {
 	if unescaped, err := url.PathUnescape(raw); err == nil {
 		raw = unescaped
 	}
-	return path.Clean(strings.ReplaceAll(raw, "\\", "/")), nil
+	return strings.TrimPrefix(path.Clean(strings.ReplaceAll(raw, "\\", "/")), "/"), nil
 }
 
 // checkEncryption inspects META-INF/encryption.xml.
@@ -402,7 +459,7 @@ func (b *Book) checkEncryption() error {
 		if err != nil {
 			uri = entry.Ref.URI
 		}
-		b.Scrambled[path.Clean(strings.ReplaceAll(uri, "\\", "/"))] = true
+		b.Scrambled[strings.TrimPrefix(path.Clean(strings.ReplaceAll(uri, "\\", "/")), "/")] = true
 	}
 
 	return nil
@@ -448,20 +505,24 @@ func (b *Book) readOPF(opfPath string) (navPath, ncxPath string, err error) {
 		itemPath, _ := Resolve(opfPath, item.Href)
 		hrefByID[item.ID] = itemPath
 		props := strings.Fields(item.Props)
+		mt := normalizeMediaType(item.Type)
+		if mt != "" {
+			b.MediaTypes[itemPath] = mt
+		}
 
 		if FontTypes[strings.ToLower(path.Ext(itemPath))] != "" {
 			b.Fonts = append(b.Fonts, itemPath)
 		}
-		if item.Type == "text/css" {
+		if mt == "text/css" {
 			b.CSS = append(b.CSS, itemPath)
 		}
-		if slices.Contains(props, "cover-image") || (item.ID == coverItemID && strings.HasPrefix(item.Type, "image/")) {
+		if slices.Contains(props, "cover-image") || (coverItemID != "" && item.ID == coverItemID && strings.HasPrefix(mt, "image/")) {
 			b.Cover = itemPath
 		}
 		if slices.Contains(props, "nav") {
 			navPath = itemPath
 		}
-		if item.Type == "application/x-dtbncx+xml" {
+		if mt == "application/x-dtbncx+xml" {
 			ncxPath = itemPath
 		}
 	}

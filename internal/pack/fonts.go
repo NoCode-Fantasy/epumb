@@ -3,6 +3,7 @@ package pack
 
 import (
 	"epubmd/internal/epub"
+	"errors"
 	"fmt"
 	"io/fs"
 	"path"
@@ -47,9 +48,19 @@ var (
 
 // discoverFonts lists supported font files under fonts/ and rejects filenames with unsafe characters.
 func discoverFonts(inputFS fs.FS) ([]string, error) {
+	info, err := fs.Stat(inputFS, "fonts")
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("could not access fonts directory: %w", err)
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("fonts exists but is not a directory")
+	}
 	entries, err := fs.ReadDir(inputFS, "fonts")
 	if err != nil {
-		return nil, nil
+		return nil, fmt.Errorf("could not read fonts directory: %w", err)
 	}
 	var out []string
 	for _, e := range entries {

@@ -3,6 +3,7 @@ package unpack
 
 import (
 	"maps"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -11,42 +12,251 @@ import (
 
 type declarations map[string]string
 
-// ancestor records an enclosing HTML element's tag and classes for descendant CSS selector matching.
+// ancestor records an enclosing HTML element's tag, id, and classes for descendant CSS selector matching.
 type ancestor struct {
 	tag     string
+	id      string
 	classes []string
 }
 
 type selPart struct {
-	tag, class  string
+	tag         string
+	id          string
+	classes     []string
 	directChild bool // true when preceded by '>' combinator
+}
+
+type simpleRule struct {
+	part  selPart
+	spec  int
+	order int
+	decls declarations
 }
 
 type descRule struct {
 	parts []selPart
 	spec  int
+	order int
 	decls declarations
 }
 
-// sheet stores CSS rules for simple and descendant/child tag/class selectors and tracks all known classes.
+// sheet stores CSS rules for simple, compound, ID, and descendant/child selectors while preserving source order.
 type sheet struct {
-	rules     map[string]declarations // single-element selectors: "p", ".x", "p.x"
+	byKey     map[string][]simpleRule // keyed by "#id", ".firstClass", or "tag"
 	descRules []descRule              // multi-element selectors: ".epigraph p", "div.quote > p"
 	classes   map[string]bool         // every class name seen anywhere in CSS
+	nextOrder int
 }
 
 // newSheet creates an empty CSS stylesheet ready to parse rules.
 func newSheet() *sheet {
-	return &sheet{rules: map[string]declarations{}, classes: map[string]bool{}}
+	return &sheet{byKey: map[string][]simpleRule{}, classes: map[string]bool{}}
 }
 
 var (
-	commentRe = regexp.MustCompile(`(?s)/\*.*?\*/`)
-	atRuleRe  = regexp.MustCompile(`(?s)@(media|supports)[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}|@font-face\s*\{[^}]*\}|@(import|charset|namespace)[^;]*;`)
-	ruleRe    = regexp.MustCompile(`([^{}]+)\{([^{}]*)\}`)
-	simpleRe  = regexp.MustCompile(`^([a-zA-Z][a-zA-Z0-9]*)?(\.[\w-]+)?$`)
-	classRe   = regexp.MustCompile(`\.([A-Za-z_][\w-]*)`)
+	ruleRe       = regexp.MustCompile(`([^{}]+)\{([^{}]*)\}`)
+	simplePartRe = regexp.MustCompile(`^([a-zA-Z][a-zA-Z0-9]*)?((?:[.#][A-Za-z_][\w-]*)*)$`)
+	identTokenRe = regexp.MustCompile(`([.#])([A-Za-z_][\w-]*)`)
+	classRe      = regexp.MustCompile(`\.([A-Za-z_][\w-]*)`)
 )
+
+func stripCSSComments(css string) string {
+	var b strings.Builder
+	b.Grow(len(css))
+	var quote byte
+	for i := 0; i < len(css); {
+		ch := css[i]
+		if quote != 0 {
+			b.WriteByte(ch)
+			if ch == '\\' && i+1 < len(css) {
+				b.WriteByte(css[i+1])
+				i += 2
+				continue
+			}
+			if ch == quote {
+				quote = 0
+			}
+			i++
+			continue
+		}
+		if ch == '"' || ch == '\'' {
+			quote = ch
+			b.WriteByte(ch)
+			i++
+			continue
+		}
+		if ch == '/' && i+1 < len(css) && css[i+1] == '*' {
+			end := strings.Index(css[i+2:], "*/")
+			if end < 0 {
+				break
+			}
+			i += 2 + end + 2
+			continue
+		}
+		b.WriteByte(ch)
+		i++
+	}
+	return b.String()
+}
+
+func findMatchingBrace(s string, open int) int {
+	depth := 0
+	var quote byte
+	for i := open; i < len(s); i++ {
+		ch := s[i]
+		if quote != 0 {
+			if ch == '\\' && i+1 < len(s) {
+				i++
+				continue
+			}
+			if ch == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch ch {
+		case '"', '\'':
+			quote = ch
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+func shouldUnwrapAtRule(header string) bool {
+	h := strings.ToLower(strings.TrimSpace(header))
+	if strings.HasPrefix(h, "@supports") {
+		return true
+	}
+	if !strings.HasPrefix(h, "@media") {
+		return false
+	}
+	query := strings.TrimSpace(h[len("@media"):])
+	if query == "" {
+		return true
+	}
+	if strings.Contains(query, "prefers-color-scheme") {
+		return false
+	}
+	// If any comma-separated branch explicitly targets screen/all/kf8, unwrap.
+	for branch := range strings.SplitSeq(query, ",") {
+		br := strings.TrimSpace(branch)
+		if br == "" {
+			continue
+		}
+		excluded := false
+		for _, tok := range []string{"print", "speech", "aural", "braille", "tty", "projection", "amzn-mobi"} {
+			if strings.Contains(br, tok) {
+				excluded = true
+				break
+			}
+		}
+		if !excluded {
+			return true
+		}
+	}
+	return false
+}
+
+// preprocessCSS strips comments, skips non-style at-rules (@font-face, @page, @keyframes, @import, ...),
+// and unwraps applicable @media / @supports blocks so inner rules are preserved.
+func preprocessCSS(css string) string {
+	s := stripCSSComments(css)
+	var out strings.Builder
+	out.Grow(len(s))
+
+	for i := 0; i < len(s); {
+		if s[i] != '@' {
+			out.WriteByte(s[i])
+			i++
+			continue
+		}
+		j := i
+		var quote byte
+		for j < len(s) {
+			ch := s[j]
+			if quote != 0 {
+				if ch == '\\' && j+1 < len(s) {
+					j += 2
+					continue
+				}
+				if ch == quote {
+					quote = 0
+				}
+				j++
+				continue
+			}
+			if ch == '"' || ch == '\'' {
+				quote = ch
+				j++
+				continue
+			}
+			if ch == '{' || ch == ';' {
+				break
+			}
+			j++
+		}
+		if j >= len(s) {
+			break
+		}
+		if s[j] == ';' {
+			i = j + 1
+			continue
+		}
+		header := s[i:j]
+		closeIdx := findMatchingBrace(s, j)
+		if closeIdx < 0 {
+			break
+		}
+		if shouldUnwrapAtRule(header) {
+			out.WriteString(preprocessCSS(s[j+1 : closeIdx]))
+			out.WriteByte('\n')
+		}
+		i = closeIdx + 1
+	}
+	return out.String()
+}
+
+func parseFontShorthand(val string, res declarations) {
+	// Parse style/weight before the size token and family keywords only after it,
+	// so quoted family names like "Italic Serif" do not set font-style: italic.
+	sizeEnd := -1
+	offset := 0
+	for _, tok := range strings.Fields(val) {
+		idx := strings.Index(val[offset:], tok)
+		tokStart := offset + idx
+		offset = tokStart + len(tok)
+
+		cleanTok := strings.TrimRight(tok, ",")
+		if cleanTok == "italic" || cleanTok == "oblique" {
+			res["font-style"] = cleanTok
+			continue
+		}
+		if cleanTok == "bold" || cleanTok == "bolder" {
+			res["font-weight"] = cleanTok
+			continue
+		}
+		if w, err := strconv.Atoi(cleanTok); err == nil && w >= 100 && w <= 900 && w%100 == 0 {
+			res["font-weight"] = cleanTok
+			continue
+		}
+		sizeTok, _, _ := strings.Cut(cleanTok, "/")
+		if parseLength(sizeTok) > 0 {
+			res["font-size"] = sizeTok
+			sizeEnd = offset
+			break
+		}
+	}
+	if sizeEnd >= 0 && strings.Contains(val[sizeEnd:], "monospace") {
+		res["font-family"] = "monospace"
+	}
+}
 
 func parseDeclarations(raw string) declarations {
 	res := declarations{}
@@ -55,7 +265,13 @@ func parseDeclarations(raw string) declarations {
 			if bang := strings.IndexByte(val, '!'); bang >= 0 { // drop "!important"
 				val = val[:bang]
 			}
-			res[strings.ToLower(strings.TrimSpace(prop))] = strings.ToLower(strings.TrimSpace(val))
+			p := strings.ToLower(strings.TrimSpace(prop))
+			v := strings.ToLower(strings.TrimSpace(val))
+			if p == "font" {
+				parseFontShorthand(v, res)
+				continue
+			}
+			res[p] = v
 		}
 	}
 	return res
@@ -72,29 +288,55 @@ func parseSelectorChain(sel string) ([]selPart, int, bool) {
 			direct = true
 			continue
 		}
-		m := simpleRe.FindStringSubmatch(tok)
+		m := simplePartRe.FindStringSubmatch(tok)
 		if tok == "" || m == nil {
 			return nil, 0, false
 		}
 		tag := strings.ToLower(m[1])
-		cls := strings.TrimPrefix(m[2], ".")
+		var id string
+		var classes []string
+		for _, sub := range identTokenRe.FindAllStringSubmatch(m[2], -1) {
+			if sub[1] == "#" {
+				if id != "" {
+					return nil, 0, false
+				}
+				id = sub[2]
+				spec += 100
+			} else {
+				classes = append(classes, sub[2])
+				spec += 10
+			}
+		}
+		if tag == "" && id == "" && len(classes) == 0 {
+			return nil, 0, false
+		}
 		if tag != "" {
 			spec++
 		}
-		if cls != "" {
-			spec += 10
-		}
-		parts = append(parts, selPart{tag: tag, class: cls, directChild: direct})
+		parts = append(parts, selPart{tag: tag, id: id, classes: classes, directChild: direct})
 		direct = false
 	}
 	return parts, spec, len(parts) > 0 && !direct
 }
 
-// add parses raw CSS text and merges simple and descendant/child selectors into the stylesheet.
+func ruleLookupKey(p selPart) string {
+	if p.id != "" {
+		return "#" + p.id
+	}
+	if len(p.classes) > 0 {
+		return "." + p.classes[0]
+	}
+	return p.tag
+}
+
+// add parses raw CSS text and merges simple, compound, ID, and descendant/child selectors into the stylesheet.
 func (s *sheet) add(css string) {
-	cleaned := atRuleRe.ReplaceAllString(commentRe.ReplaceAllString(css, ""), "")
+	cleaned := preprocessCSS(css)
 	for _, match := range ruleRe.FindAllStringSubmatch(cleaned, -1) {
 		decls := parseDeclarations(match[2])
+		if len(decls) == 0 {
+			continue
+		}
 		for sel := range strings.SplitSeq(match[1], ",") {
 			sel = strings.TrimSpace(sel)
 			for _, clsMatch := range classRe.FindAllStringSubmatch(sel, -1) {
@@ -104,29 +346,46 @@ func (s *sheet) add(css string) {
 			if !ok {
 				continue
 			}
+			order := s.nextOrder
+			s.nextOrder++
 			if len(parts) == 1 {
-				key := parts[0].tag
-				if parts[0].class != "" {
-					key += "." + parts[0].class
-				}
-				if s.rules[key] == nil {
-					s.rules[key] = declarations{}
-				}
-				maps.Copy(s.rules[key], decls)
+				key := ruleLookupKey(parts[0])
+				s.byKey[key] = append(s.byKey[key], simpleRule{
+					part:  parts[0],
+					spec:  spec,
+					order: order,
+					decls: maps.Clone(decls),
+				})
 			} else {
-				s.descRules = append(s.descRules, descRule{parts: parts, spec: spec, decls: maps.Clone(decls)})
+				s.descRules = append(s.descRules, descRule{
+					parts: parts,
+					spec:  spec,
+					order: order,
+					decls: maps.Clone(decls),
+				})
 			}
 		}
 	}
 }
 
-func matchesPart(p selPart, tag string, classes []string) bool {
-	return (p.tag == "" || p.tag == tag) && (p.class == "" || slices.Contains(classes, p.class))
+func matchesPart(p selPart, tag, id string, classes []string) bool {
+	if p.tag != "" && p.tag != tag {
+		return false
+	}
+	if p.id != "" && p.id != id {
+		return false
+	}
+	for _, cls := range p.classes {
+		if !slices.Contains(classes, cls) {
+			return false
+		}
+	}
+	return true
 }
 
-func matchesChain(parts []selPart, ancestors []ancestor, tag string, classes []string) bool {
+func matchesChain(parts []selPart, ancestors []ancestor, tag, id string, classes []string) bool {
 	last := parts[len(parts)-1]
-	if !matchesPart(last, tag, classes) {
+	if !matchesPart(last, tag, id, classes) {
 		return false
 	}
 	ancIdx := len(ancestors) - 1
@@ -136,7 +395,8 @@ func matchesChain(parts []selPart, ancestors []ancestor, tag string, classes []s
 			return false
 		}
 		if direct {
-			if !matchesPart(parts[pIdx], ancestors[ancIdx].tag, ancestors[ancIdx].classes) {
+			a := ancestors[ancIdx]
+			if !matchesPart(parts[pIdx], a.tag, a.id, a.classes) {
 				return false
 			}
 			direct = parts[pIdx].directChild
@@ -147,7 +407,7 @@ func matchesChain(parts []selPart, ancestors []ancestor, tag string, classes []s
 		for ancIdx >= 0 {
 			a := ancestors[ancIdx]
 			ancIdx--
-			if matchesPart(parts[pIdx], a.tag, a.classes) {
+			if matchesPart(parts[pIdx], a.tag, a.id, a.classes) {
 				found = true
 				direct = parts[pIdx].directChild
 				break
@@ -181,7 +441,7 @@ func parseLength(val string) float64 {
 	for _, unit := range []string{"rem", "em", "%", "px", "pt"} {
 		if numStr, ok := strings.CutSuffix(val, unit); ok {
 			num, err := strconv.ParseFloat(numStr, 64)
-			if err != nil {
+			if err != nil || math.IsNaN(num) || math.IsInf(num, 0) {
 				return 0
 			}
 			switch unit {
@@ -216,14 +476,14 @@ func hasInsetMargins(merged declarations) bool {
 	return parseLength(left) >= 0.9 && parseLength(right) >= 0.9
 }
 
-// compute resolves style without ancestor context.
+// compute resolves style without ancestor or id context.
 func (s *sheet) compute(parent style, tag string, classes []string, inlineCSS string) style {
-	return s.computeWithAncestors(parent, nil, tag, classes, inlineCSS)
+	return s.computeWithAncestors(parent, nil, tag, "", classes, inlineCSS)
 }
 
 // computeWithAncestors resolves an element's style combining inherited parent styles, HTML tag defaults,
-// simple and descendant/child stylesheet rules, and inline style attributes.
-func (s *sheet) computeWithAncestors(parent style, ancestors []ancestor, tag string, classes []string, inlineCSS string) style {
+// simple, compound, ID, and descendant/child stylesheet rules, and inline style attributes.
+func (s *sheet) computeWithAncestors(parent style, ancestors []ancestor, tag, id string, classes []string, inlineCSS string) style {
 	st := parent
 	st.float, st.inset, st.hidden = false, false, false
 
@@ -244,23 +504,25 @@ func (s *sheet) computeWithAncestors(parent style, ancestors []ancestor, tag str
 		decls declarations
 	}
 	var matches []matched
-	add := func(spec int, d declarations) {
-		if len(d) > 0 {
-			matches = append(matches, matched{spec: spec, order: len(matches), decls: d})
+	checkSimple := func(list []simpleRule) {
+		for _, r := range list {
+			if matchesPart(r.part, tag, id, classes) {
+				matches = append(matches, matched{spec: r.spec, order: r.order, decls: r.decls})
+			}
 		}
 	}
 
-	add(1, s.rules[tag])
-	for _, cls := range classes {
-		add(10, s.rules["."+cls])
+	checkSimple(s.byKey[tag])
+	if id != "" {
+		checkSimple(s.byKey["#"+id])
 	}
 	for _, cls := range classes {
-		add(11, s.rules[tag+"."+cls])
+		checkSimple(s.byKey["."+cls])
 	}
 	if len(ancestors) > 0 {
 		for _, dr := range s.descRules {
-			if matchesChain(dr.parts, ancestors, tag, classes) {
-				add(dr.spec, dr.decls)
+			if matchesChain(dr.parts, ancestors, tag, id, classes) {
+				matches = append(matches, matched{spec: dr.spec, order: dr.order, decls: dr.decls})
 			}
 		}
 	}

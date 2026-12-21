@@ -109,3 +109,29 @@ func TestUnclosedFrontmatterWarns(t *testing.T) {
 		t.Errorf("closed frontmatter should not warn, got %v", doc.Warn)
 	}
 }
+
+func TestWriteFrontmatterSkipsUnsafeKeys(t *testing.T) {
+	meta := Meta{
+		"title":        {"Safe"},
+		"ok:key":       {"val"},
+		"bad key":      {"nope"},
+		"evil\n---\n":  {"nope"},
+		"---":          {"nope"},
+		"trailing:":    {"nope"},
+		"-list":        {"nope"},
+		"#comment":     {"nope"},
+		"colon: value": {"nope"},
+	}
+	var out strings.Builder
+	WriteFrontmatter(&out, meta)
+	reparsed := ParseMD(out.String() + "## Ch\n\nBody.\n")
+	if len(reparsed.Warn) != 0 {
+		t.Fatalf("unexpected warnings: %v\n%s", reparsed.Warn, out.String())
+	}
+	if reparsed.Meta.Get("title") != "Safe" || reparsed.Meta.Get("ok:key") != "val" {
+		t.Errorf("valid keys lost: %+v", reparsed.Meta)
+	}
+	if strings.Contains(out.String(), "nope") {
+		t.Errorf("unsafe keys should not be emitted:\n%s", out.String())
+	}
+}

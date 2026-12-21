@@ -358,6 +358,20 @@ func TestAllStyleFlagsCombinationAndEscaping(t *testing.T) {
 	}
 }
 
+func TestStandaloneCRLineEndingsNormalized(t *testing.T) {
+	src := "---\rtitle: Old Mac\rlanguage: en\r---\r\r## One\r\rPara 1.\r\rPara 2.\r"
+	doc := ParseMD(src)
+	if len(doc.Warn) != 0 {
+		t.Fatalf("unexpected warnings: %v", doc.Warn)
+	}
+	if doc.Meta.Get("title") != "Old Mac" || len(doc.Blocks) != 3 {
+		t.Fatalf("unexpected parse: meta=%+v blocks=%+v", doc.Meta, doc.Blocks)
+	}
+	if PlainText(doc.Blocks[1].Runs) != "Para 1." || PlainText(doc.Blocks[2].Runs) != "Para 2." {
+		t.Errorf("unexpected paragraphs: %+v", doc.Blocks)
+	}
+}
+
 func FuzzParseMD(f *testing.F) {
 	f.Add(sampleMarkdown)
 	f.Add("---\n:::\n[^a]: [^a]\n# [^a]\n| _ |\n")

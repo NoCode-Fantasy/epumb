@@ -272,7 +272,7 @@ line2</pre></aside>`,
 	for _, want := range []string{
 		"[^1]: Bakınız:\\\n  ![Şema](images/fig.jpg)",
 		"[^2]: Yıl | Olay\\\n  1914 | Başlangıç",
-		"[^3]: `line1`\\\n`line2`",
+		"[^3]: `line1`\\\n  `line2`",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in:\n%s", want, got)
@@ -332,5 +332,14 @@ func TestRemovedPageFootnotesAndImagesDropped(t *testing.T) {
 	}
 	if !strings.Contains(got, "Kept note.") {
 		t.Errorf("kept footnote missing from book.md:\n%s", got)
+	}
+}
+
+func TestFootnotePreservesLineBreaks(t *testing.T) {
+	got, _ := unpackBody(t, `<h2>Notes</h2>
+<p>Line<a epub:type="noteref" href="#n1">1</a>.</p>
+<aside id="n1" epub:type="footnote"><p>First line<br/>Second line</p></aside>`, nil)
+	if !strings.Contains(got, "[^1]: First line\\\n  Second line") {
+		t.Errorf("footnote <br/> should be preserved as hard break:\n%s", got)
 	}
 }

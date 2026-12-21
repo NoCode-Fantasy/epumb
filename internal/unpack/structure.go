@@ -70,13 +70,23 @@ func unpackBlocksToBlocks(ubs []unpackBlock) []markdown.Block {
 }
 
 func hasAnyImage(blocks []markdown.Block) bool {
-	for _, b := range blocks {
-		if b.Kind == markdown.KindImage {
-			return true
-		}
-		for _, r := range b.Runs {
+	runsHaveImage := func(runs []markdown.Run) bool {
+		for _, r := range runs {
 			if r.Kind == markdown.RunImage {
 				return true
+			}
+		}
+		return false
+	}
+	for _, b := range blocks {
+		if b.Kind == markdown.KindImage || runsHaveImage(b.Runs) {
+			return true
+		}
+		for _, row := range b.Rows {
+			for _, cell := range row {
+				if runsHaveImage(cell) {
+					return true
+				}
 			}
 		}
 	}
@@ -145,7 +155,7 @@ func (u *unpacker) sectionHeading(ubs []unpackBlock, tocLabel string) []markdown
 				Runs:  stripUniformBold(blocks[cand].Runs),
 			}
 			firstIdx = cand
-		case tocLabel != "" && textRuneCount(blocks) > 0:
+		case tocLabel != "" && (textRuneCount(blocks) > 0 || hasAnyImage(blocks)):
 			return slices.Insert(blocks, 0, markdown.Block{
 				Kind:  markdown.KindHeading,
 				Level: 2,

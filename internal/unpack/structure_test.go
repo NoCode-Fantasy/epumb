@@ -94,4 +94,12 @@ func TestHeadingInlineFormattingPreserved(t *testing.T) {
 	if !strings.Contains(partial, "## Promoted **Bold** _Title_\n") {
 		t.Errorf("partial inline styles on promoted <p> heading should be preserved:\n%s", partial)
 	}
+
+	tblImg := []markdown.Block{{
+		Kind: markdown.KindTable,
+		Rows: [][][]markdown.Run{{{{Kind: markdown.RunImage, Src: "images/x.png"}}}},
+	}}
+	if !hasAnyImage(tblImg) {
+		t.Error("hasAnyImage should detect images inside table cells")
+	}
 }

@@ -40,6 +40,9 @@ func (u *unpacker) findNotes(docs map[string]*html.Node) {
 		noteIDByNode: map[*html.Node]string{},
 	}
 	for idx, filePath := range u.book.Spine {
+		if _, seen := ctx.spineIndex[filePath]; seen {
+			continue
+		}
 		ctx.spineIndex[filePath] = idx
 		doc := docs[filePath]
 		if doc == nil {
@@ -55,7 +58,12 @@ func (u *unpacker) findNotes(docs map[string]*html.Node) {
 		})
 	}
 
+	seenFiles := map[string]bool{}
 	for _, filePath := range u.book.Spine {
+		if seenFiles[filePath] {
+			continue
+		}
+		seenFiles[filePath] = true
 		doc := docs[filePath]
 		if doc == nil {
 			continue
@@ -399,7 +407,7 @@ func (u *unpacker) noteText(filePath string, noteNode *html.Node) (string, []str
 						runs = append(runs, markdown.Run{Kind: markdown.RunCode, Text: line})
 					}
 				}
-				parts = append(parts, markdown.InlineMD(runs))
+				parts = append(parts, strings.ReplaceAll(markdown.InlineMD(runs), "\\\n", "\\\n  "))
 			}
 		case markdown.KindTable:
 			for _, row := range block.Rows {
@@ -411,7 +419,7 @@ func (u *unpacker) noteText(filePath string, noteNode *html.Node) (string, []str
 			}
 		default:
 			if len(block.Runs) > 0 {
-				parts = append(parts, strings.ReplaceAll(markdown.InlineMD(block.Runs), "\\\n", " "))
+				parts = append(parts, strings.ReplaceAll(markdown.InlineMD(block.Runs), "\\\n", "\\\n  "))
 			}
 		}
 	}

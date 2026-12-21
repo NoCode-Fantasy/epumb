@@ -341,3 +341,39 @@ func TestPackFromZipArchive(t *testing.T) {
 		t.Errorf("expected 1 chapter, got %d", report.Chapters)
 	}
 }
+
+func TestPackSingleDCDateLocalizedLandmarksAndFontsFileError(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src")
+	os.MkdirAll(src, 0o755)
+	os.WriteFile(filepath.Join(src, "images.jpg"), generateNoiseJPEG(t), 0o644)
+	os.WriteFile(filepath.Join(src, "book.md"), []byte("---\ntitle: Kitap\nlanguage: tr\ncover: images.jpg\ndate:\n  - \"\"\n  - 2021-01-01\n  - 2022-01-01\n---\n\n## Bir\n\nMerhaba.\n"), 0o644)
+	out := filepath.Join(dir, "out.epub")
+	if _, err := Pack(src, out, Options{}); err != nil {
+		t.Fatal(err)
+	}
+
+	zr, err := zip.OpenReader(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zr.Close()
+
+	opf := readEntry(t, zr, "OEBPS/content.opf")
+	if got := strings.Count(opf, "<dc:date>"); got != 1 || !strings.Contains(opf, "<dc:date>2021-01-01</dc:date>") {
+		t.Errorf("expected single non-empty <dc:date>2021-01-01</dc:date>, got count=%d:\n%s", got, opf)
+	}
+	nav := readEntry(t, zr, "OEBPS/text/toc.xhtml")
+	if !strings.Contains(nav, ">Kapak</a>") || !strings.Contains(nav, ">Başlangıç</a>") || !strings.Contains(nav, ">İçindekiler</a>") {
+		t.Errorf("expected localized Turkish landmarks:\n%s", nav)
+	}
+
+	// Regular file named "fonts" should return an error instead of being silently ignored.
+	badSrc := filepath.Join(dir, "bad")
+	os.MkdirAll(badSrc, 0o755)
+	os.WriteFile(filepath.Join(badSrc, "fonts"), []byte("not a dir"), 0o644)
+	os.WriteFile(filepath.Join(badSrc, "book.md"), []byte("---\ntitle: T\n---\n\n## One\n\nHi.\n"), 0o644)
+	if _, err := Pack(badSrc, filepath.Join(dir, "bad.epub"), Options{}); err == nil {
+		t.Error("expected error when fonts is a regular file")
+	}
+}

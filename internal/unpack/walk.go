@@ -101,7 +101,11 @@ type walkContext struct {
 func (c walkContext) pushAncestor(node *html.Node) walkContext {
 	next := make([]ancestor, len(c.ancestors)+1)
 	copy(next, c.ancestors)
-	next[len(c.ancestors)] = ancestor{tag: node.Data, classes: strings.Fields(attr(node, "class"))}
+	next[len(c.ancestors)] = ancestor{
+		tag:     node.Data,
+		id:      attr(node, "id"),
+		classes: strings.Fields(attr(node, "class")),
+	}
 	c.ancestors = next
 	return c
 }
@@ -174,7 +178,9 @@ func (w *walker) paragraph(runs []markdown.Run, ctx walkContext, kind markdown.B
 		case "center":
 			wrap = markdown.WrapCenter
 		case "right":
-			wrap = markdown.WrapRight
+			if !w.unpacker.rtl {
+				wrap = markdown.WrapRight
+			}
 		}
 	}
 
@@ -275,7 +281,7 @@ func (w *walker) inline(node *html.Node, ctx walkContext, sup, sub bool, runs *[
 
 func (w *walker) computeStyle(node *html.Node, ctx walkContext) (computed style, action string, visible bool) {
 	classes := strings.Fields(attr(node, "class"))
-	computed = w.sheet.computeWithAncestors(ctx.style, ctx.ancestors, node.Data, classes, attr(node, "style"))
+	computed = w.sheet.computeWithAncestors(ctx.style, ctx.ancestors, node.Data, attr(node, "id"), classes, attr(node, "style"))
 
 	for _, cls := range classes {
 		if mapped := w.unpacker.opt.Map[cls]; mapped != "" {

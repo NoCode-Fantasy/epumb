@@ -28,6 +28,8 @@ func TestParseArgs(t *testing.T) {
 		{"flag before", []string{"-keep-all", "a.epub", "out"}, "a.epub", "out", true, false},
 		{"flag between", []string{"a.epub", "-keep-all", "out"}, "a.epub", "out", true, false},
 		{"flag after", []string{"a.epub", "-keep-all"}, "a.epub", "", true, false},
+		{"double dash two paths", []string{"--", "-in.epub", "-out"}, "-in.epub", "-out", false, false},
+		{"bool flag then double dash", []string{"-keep-all", "--", "-in.epub", "-out"}, "-in.epub", "-out", true, false},
 		{"no paths", []string{"-keep-all"}, "", "", true, true},
 		{"too many paths", []string{"a", "b", "c"}, "", "", false, true},
 		{"unknown flag", []string{"-nope", "a.epub"}, "", "", false, true},
@@ -49,6 +51,12 @@ func TestParseArgs(t *testing.T) {
 		if in != tc.wantIn || out != tc.wantOut || *keepAll != tc.wantFlag {
 			t.Errorf("%s: got (%q, %q, %v), want (%q, %q, %v)", tc.name, in, out, *keepAll, tc.wantIn, tc.wantOut, tc.wantFlag)
 		}
+	}
+
+	// Subcommand -h/--help must return flag.ErrHelp rather than errUsage.
+	fs, _ := makeFlags()
+	if _, _, err := parseArgs(fs, []string{"-h"}); !errors.Is(err, flag.ErrHelp) {
+		t.Errorf("parseArgs(-h) err = %v, want flag.ErrHelp", err)
 	}
 }
 
@@ -77,8 +85,16 @@ func TestRunCLI(t *testing.T) {
 	if err := run([]string{"help"}); err != nil {
 		t.Errorf("help failed: %v", err)
 	}
+	for _, sub := range [][]string{{"unpack", "-h"}, {"unpack", "--help"}, {"pack", "-h"}, {"pack", "--help"}} {
+		if err := run(sub); err != nil {
+			t.Errorf("%v failed: %v", sub, err)
+		}
+	}
 	if err := run([]string{"version"}); err != nil {
 		t.Errorf("version failed: %v", err)
+	}
+	if err := run([]string{"-version"}); err != nil {
+		t.Errorf("-version failed: %v", err)
 	}
 	if err := run([]string{"pack", "-jpeg-quality", "99", "dir"}); !errors.Is(err, errUsage) {
 		t.Errorf("out-of-range -jpeg-quality should return errUsage, got %v", err)

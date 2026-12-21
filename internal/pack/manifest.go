@@ -16,29 +16,33 @@ type tocEntry struct {
 	level       int // 1: part; subsequent level-2 entries nest beneath it
 }
 
-var tocTitlesByLang = map[string]string{
-	"en": "Contents",
-	"tr": "İçindekiler",
-	"de": "Inhalt",
-	"fr": "Sommaire",
-	"es": "Índice",
-	"it": "Indice",
-	"pt": "Sumário",
-	"nl": "Inhoud",
-	"pl": "Spis treści",
-	"ru": "Содержание",
-	"ar": "الفهرس",
-	"he": "תוכן עניינים",
-	"fa": "فهرست مطالب",
-	"ur": "فہرست",
+type langLabels struct {
+	toc, cover, start string
 }
 
-func tocTitleForLang(lang string) string {
+var navLabelsByLang = map[string]langLabels{
+	"en": {"Contents", "Cover", "Start"},
+	"tr": {"İçindekiler", "Kapak", "Başlangıç"},
+	"de": {"Inhalt", "Umschlag", "Beginn"},
+	"fr": {"Sommaire", "Couverture", "Début"},
+	"es": {"Índice", "Portada", "Inicio"},
+	"it": {"Indice", "Copertina", "Inizio"},
+	"pt": {"Sumário", "Capa", "Início"},
+	"nl": {"Inhoud", "Omslag", "Begin"},
+	"pl": {"Spis treści", "Okładka", "Początek"},
+	"ru": {"Содержание", "Обложка", "Начало"},
+	"ar": {"الفهرس", "الغلاف", "البداية"},
+	"he": {"תוכן עניינים", "כריכה", "התחלה"},
+	"fa": {"فهرست مطالب", "جلد", "شروع"},
+	"ur": {"فہرست", "سرورق", "آغاز"},
+}
+
+func labelsForLang(lang string) langLabels {
 	primary, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(lang)), "-")
-	if title := tocTitlesByLang[primary]; title != "" {
-		return title
+	if labels, ok := navLabelsByLang[primary]; ok {
+		return labels
 	}
-	return "Contents"
+	return navLabelsByLang["en"]
 }
 
 // buildTOCEntries creates the flat TOC list starting with the book title followed by titled chapters.
@@ -95,7 +99,7 @@ func buildTOCTree(entries []tocEntry, renderItem func(tocEntry) (open, close str
 }
 
 // renderNavXHTML generates the EPUB 3 <nav epub:type="toc"> and <nav epub:type="landmarks"> markup.
-func renderNavXHTML(tocHeading string, entries []tocEntry, hasCover bool, firstChapterHref string) string {
+func renderNavXHTML(labels langLabels, entries []tocEntry, hasCover bool, firstChapterHref string) string {
 	items := buildTOCTree(entries, func(e tocEntry) (string, string) {
 		return fmt.Sprintf("<li><a href=\"%s\">%s</a>", e.href, escapeXML(e.title)), "</li>\n"
 	}, [2]string{"\n<ol>\n", "</ol>\n"})
@@ -103,13 +107,13 @@ func renderNavXHTML(tocHeading string, entries []tocEntry, hasCover bool, firstC
 	var landmarks strings.Builder
 	landmarks.WriteString("<nav epub:type=\"landmarks\" id=\"landmarks\" hidden=\"\">\n<ol>\n")
 	if hasCover {
-		landmarks.WriteString("<li><a epub:type=\"cover\" href=\"cover.xhtml\">Cover</a></li>\n")
+		fmt.Fprintf(&landmarks, "<li><a epub:type=\"cover\" href=\"cover.xhtml\">%s</a></li>\n", escapeXML(labels.cover))
 	}
-	fmt.Fprintf(&landmarks, "<li><a epub:type=\"toc\" href=\"toc.xhtml\">%s</a></li>\n", escapeXML(tocHeading))
-	fmt.Fprintf(&landmarks, "<li><a epub:type=\"bodymatter\" href=\"%s\">Start</a></li>\n", escapeXML(firstChapterHref))
+	fmt.Fprintf(&landmarks, "<li><a epub:type=\"toc\" href=\"toc.xhtml\">%s</a></li>\n", escapeXML(labels.toc))
+	fmt.Fprintf(&landmarks, "<li><a epub:type=\"bodymatter\" href=\"%s\">%s</a></li>\n", escapeXML(firstChapterHref), escapeXML(labels.start))
 	landmarks.WriteString("</ol>\n</nav>\n")
 
-	return "<nav epub:type=\"toc\" role=\"doc-toc\" id=\"toc\">\n<h2>" + escapeXML(tocHeading) + "</h2>\n<ol>\n" + items + "</ol>\n</nav>\n" + landmarks.String()
+	return "<nav epub:type=\"toc\" role=\"doc-toc\" id=\"toc\">\n<h2>" + escapeXML(labels.toc) + "</h2>\n<ol>\n" + items + "</ol>\n</nav>\n" + landmarks.String()
 }
 
 func tocDepth(entries []tocEntry) int {
@@ -197,6 +201,9 @@ var standardMetaKeys = map[string]bool{
 }
 
 func isEPUB3PropertyKey(key string) bool {
+	if strings.ContainsAny(key, " \t\r\n") {
+		return false
+	}
 	for _, prefix := range []string{"dcterms:", "schema:", "a11y:", "marc:", "media:", "onix:"} {
 		if strings.HasPrefix(key, prefix) {
 			return true
@@ -220,12 +227,18 @@ func (b *opfBuilder) renderOPF(bookID, title string, meta markdown.Meta, coverIm
 		}
 	}
 
+	for _, d := range meta.Values("date") {
+		if d != "" {
+			fmt.Fprintf(&extraMeta, "<dc:date>%s</dc:date>\n", escapeXML(d))
+			break
+		}
+	}
+
 	// Standard Dublin Core fields (multi-value aware).
 	for _, field := range [][2]string{
 		{"author", "dc:creator"},
 		{"contributor", "dc:contributor"},
 		{"publisher", "dc:publisher"},
-		{"date", "dc:date"},
 		{"tags", "dc:subject"},
 		{"subject", "dc:subject"},
 		{"description", "dc:description"},

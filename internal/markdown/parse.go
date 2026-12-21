@@ -373,7 +373,8 @@ func isIndented(raw string) bool {
 
 // ParseMD parses a book.md document (frontmatter, blocks, fenced containers, code, lists, tables, and footnotes).
 func ParseMD(src string) Doc {
-	lines := strings.Split(strings.ReplaceAll(strings.TrimPrefix(src, "\ufeff"), "\r\n", "\n"), "\n")
+	normalized := strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(strings.TrimPrefix(src, "\ufeff"))
+	lines := strings.Split(normalized, "\n")
 	meta, lineIdx, closed := parseFrontmatter(lines)
 
 	p := mdParser{

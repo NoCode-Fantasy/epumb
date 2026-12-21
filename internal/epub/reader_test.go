@@ -297,4 +297,73 @@ func TestResolveAndUniqueName(t *testing.T) {
 	if SafeName("!!!") != "___" {
 		t.Errorf("SafeName(!!!) = %q, want ___", SafeName("!!!"))
 	}
+	if got := SafeName("kapak_ö"); got != "kapak__" {
+		t.Errorf("SafeName(kapak_ö) = %q, want kapak__", got)
+	}
+	for _, reserved := range []string{"CON", "nul", "com1", "LPT9"} {
+		if got := SafeName(reserved); got != "_"+reserved {
+			t.Errorf("SafeName(%q) = %q, want %q", reserved, got, "_"+reserved)
+		}
+	}
+	if ImageExtForMIME("image/jpeg; charset=binary") != ".jpg" || ImageExtForMIME("IMAGE/WEBP") != ".webp" {
+		t.Errorf("ImageExtForMIME failed")
+	}
+	if !IsRTL("", "ar-EG") || IsRTL("ltr", "ar") || !IsRTL("rtl", "en") {
+		t.Errorf("IsRTL logic failed")
+	}
+}
+
+func TestCoverEmptyIDAndMIMENormalizationAndMetaKeySanitization(t *testing.T) {
+	inPath := filepath.Join(t.TempDir(), "edge.epub")
+	writeZip(t, inPath, map[string]string{
+		"META-INF/container.xml": `<container><rootfiles><rootfile full-path="/O/c.opf"/></rootfiles></container>`,
+		"O/c.opf": `<package version="3.0" unique-identifier="uid">
+<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <dc:title>Edge</dc:title>
+  <dc:identifier id="uid">id-1</dc:identifier>
+  <meta name="bad key" content="drop"/>
+  <meta name="evil&#10;---&#10;x" content="drop"/>
+  <meta name="good:key-1.0_a" content="keep"/>
+  <meta property="schema:accessMode">textual</meta>
+  <meta property="bad prop">drop</meta>
+</metadata>
+<manifest>
+  <item id="" href="img/noid.png" media-type="IMAGE/PNG; charset=binary"/>
+  <item id="s" href="style.css" media-type="TEXT/CSS; charset=utf-8"/>
+  <item id="ncx" href="toc.ncx" media-type="Application/X-DTBNCX+XML; charset=utf-8"/>
+  <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+</manifest>
+<spine><itemref idref="c1"/></spine></package>`,
+		"O/toc.ncx":      `<ncx><navMap><navPoint id="n1"><navLabel><text>Ch 1</text></navLabel><content src="ch1.xhtml"/></navPoint></navMap></ncx>`,
+		"O/ch1.xhtml":    `<html><body><p>Body</p></body></html>`,
+		"O/style.css":    `p { color: black }`,
+		"O/img/noid.png": "png",
+	})
+
+	book, err := OpenBook(inPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer book.Close()
+
+	if book.Cover != "" {
+		t.Errorf("image with empty id must not become cover when no cover meta exists, got %q", book.Cover)
+	}
+	if !slices.Equal(book.CSS, []string{"O/style.css"}) {
+		t.Errorf("CSS MIME with charset not detected: %v", book.CSS)
+	}
+	if book.TOC["O/ch1.xhtml"] != "Ch 1" {
+		t.Errorf("NCX MIME with charset/case not detected: %v", book.TOC)
+	}
+	if book.MediaTypes["O/img/noid.png"] != "image/png" {
+		t.Errorf("MediaTypes = %v", book.MediaTypes)
+	}
+	if book.MetaValue("good:key-1.0_a") != "keep" || book.MetaValue("schema:accessMode") != "textual" {
+		t.Errorf("valid meta keys dropped: %+v", book.Meta)
+	}
+	for _, bad := range []string{"bad key", "evil\n---\nx", "bad prop"} {
+		if _, exists := book.Meta[bad]; exists {
+			t.Errorf("unsafe meta key %q should have been ignored", bad)
+		}
+	}
 }

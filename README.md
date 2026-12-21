@@ -90,7 +90,7 @@ OEBPS/fonts/              # included only if fonts exist in fonts/
 | `::: epigraph` ... `:::` | Fenced block container (also supports `quote`, `center`, `right`) |
 | ```` ``` ```` ... ```` ``` ```` | Preformatted / code block (`<pre><code>`) |
 | `![alt](images/x.jpg)` | Image with optional `alt` text (standalone or inline) |
-| `text[^1]` and `[^1]: note` | Footnote reference and definition (supports multi-line, images, tables, code) |
+| `text[^1]` and `[^1]: note` | Footnote reference and definition (supports multi-line, inline formatting, images, code, and flattened tables) |
 | `- item` / `1. item` | Unordered (`<ul>`) and ordered (`<ol>`) list items |
 | `\| a \| b \|` | Table row (supports GFM `\| --- \|` header rows, escaped `\|`, and code spans with `\|`) |
 

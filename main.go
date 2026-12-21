@@ -43,6 +43,19 @@ func main() {
 	}
 }
 
+func isBoolFlagToken(flags *flag.FlagSet, tok string) bool {
+	if tok == "--" || !strings.HasPrefix(tok, "-") || strings.Contains(tok, "=") {
+		return true
+	}
+	name := strings.TrimLeft(tok, "-")
+	f := flags.Lookup(name)
+	if f == nil {
+		return true
+	}
+	bf, ok := f.Value.(interface{ IsBoolFlag() bool })
+	return ok && bf.IsBoolFlag()
+}
+
 // parseArgs extracts flags along with 1 or 2 positional paths (input and optional output).
 // Go's standard flag package stops parsing at the first non-flag argument, so we collect
 // positional paths as we encounter them and continue parsing the remaining flags.
@@ -50,11 +63,26 @@ func parseArgs(flags *flag.FlagSet, args []string) (inputPath, outputPath string
 	var paths []string
 
 	for len(args) > 0 {
+		if args[0] == "--" {
+			paths = append(paths, args[1:]...)
+			break
+		}
 		if err := flags.Parse(args); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return "", "", flag.ErrHelp
+			}
 			return "", "", fmt.Errorf("%w: %v", errUsage, err)
 		}
-		if args = flags.Args(); len(args) > 0 {
-			paths, args = append(paths, args[0]), args[1:]
+		remaining := flags.Args()
+		consumed := len(args) - len(remaining)
+		if consumed > 0 && args[consumed-1] == "--" && (consumed < 2 || isBoolFlagToken(flags, args[consumed-2])) {
+			paths = append(paths, remaining...)
+			break
+		}
+		if len(remaining) > 0 {
+			paths, args = append(paths, remaining[0]), remaining[1:]
+		} else {
+			break
 		}
 	}
 
@@ -81,15 +109,25 @@ func run(args []string) error {
 		fmt.Print(usage)
 		return nil
 
-	case "version", "--version":
+	case "version", "-version", "--version":
 		fmt.Println("epubmd", version)
 		return nil
 
 	case "unpack":
-		return runUnpack(flags, args[1:])
+		err := runUnpack(flags, args[1:])
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Print(usage)
+			return nil
+		}
+		return err
 
 	case "pack":
-		return runPack(flags, args[1:])
+		err := runPack(flags, args[1:])
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Print(usage)
+			return nil
+		}
+		return err
 	}
 
 	return fmt.Errorf("%w: unknown command %q", errUsage, command)

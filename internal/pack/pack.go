@@ -84,21 +84,8 @@ func bestCompressMethod(data []byte) uint16 {
 	return zip.Store
 }
 
-var rtlLangs = map[string]bool{
-	"ar": true, "he": true, "iw": true, "fa": true, "ur": true,
-	"yi": true, "ps": true, "sd": true, "ckb": true, "dv": true,
-}
-
 func detectRTL(meta markdown.Meta) bool {
-	if dir := strings.ToLower(strings.TrimSpace(meta.Get("direction"))); dir != "" {
-		return dir == "rtl"
-	}
-	lang := strings.ToLower(strings.TrimSpace(meta.Get("language")))
-	if strings.HasPrefix(lang, "ku-arab") {
-		return true
-	}
-	primary, _, _ := strings.Cut(lang, "-")
-	return rtlLangs[primary]
+	return epub.IsRTL(meta.Get("direction"), meta.Get("language"))
 }
 
 // epubWriter writes entries to a zip archive and latches the first error encountered.
@@ -279,9 +266,9 @@ func Pack(inputPath, outputPath string, opt Options) (*Report, error) {
 	}
 
 	tocEntries := buildTOCEntries(title, firstPageHref, chapters)
-	tocHeading := tocTitleForLang(lang)
+	labels := labelsForLang(lang)
 
-	opf.addXHTMLToSpine("nav", "toc.xhtml", renderNavXHTML(tocHeading, tocEntries, hasCover, chapters[0].file), tocHeading, "nav")
+	opf.addXHTMLToSpine("nav", "toc.xhtml", renderNavXHTML(labels, tocEntries, hasCover, chapters[0].file), labels.toc, "nav")
 
 	writer.writeText("OEBPS/toc.ncx", renderNCX(bookID, title, tocEntries))
 	opf.addManifestItem("ncx", "toc.ncx", "application/x-dtbncx+xml", "")

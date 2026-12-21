@@ -11,6 +11,7 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
+	"net/http"
 	"os"
 	"path"
 	"path/filepath"
@@ -92,6 +93,7 @@ type footnoteItem struct {
 type unpacker struct {
 	book       *epub.Book
 	opt        Options
+	rtl        bool
 	sheets     map[string]*sheet // per-spine-file CSS rules
 	outDir     string
 	images     map[string]string // archive zip path -> images/name
@@ -131,6 +133,7 @@ func unpackBook(book *epub.Book, inputPath, outputDir string, opt Options) (*Rep
 	u := &unpacker{
 		book:       book,
 		opt:        opt,
+		rtl:        epub.IsRTL(book.MetaValue("direction"), book.MetaValue("language")),
 		outDir:     outputDir,
 		sheets:     map[string]*sheet{},
 		images:     map[string]string{},
@@ -231,7 +234,7 @@ func (u *unpacker) loadDocuments() (map[string]*html.Node, error) {
 
 	for _, filePath := range u.book.Spine {
 		doc := docs[filePath]
-		if doc == nil {
+		if doc == nil || u.sheets[filePath] != nil {
 			continue
 		}
 		s := newSheet()
@@ -303,8 +306,13 @@ func (u *unpacker) extractSections(docs map[string]*html.Node, coverName *string
 	prevWasShort := false
 	firstContentSeen := false
 	hasSubstantialBody := false
+	seen := map[string]bool{}
 
 	for _, filePath := range u.book.Spine {
+		if seen[filePath] {
+			continue
+		}
+		seen[filePath] = true
 		doc := docs[filePath]
 		if doc == nil {
 			continue
@@ -491,6 +499,23 @@ func renderBookMarkdown(meta markdown.Meta, mainBlocks []markdown.Block, notes [
 	return out.String(), referenced
 }
 
+func detectImageExt(data []byte) string {
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))
+	if len(trimmed) >= 12 && bytes.HasPrefix(trimmed, []byte("RIFF")) && bytes.Equal(trimmed[8:12], []byte("WEBP")) {
+		return ".webp"
+	}
+	checkSVG := trimmed
+	if bytes.HasPrefix(checkSVG, []byte("<?xml")) {
+		if end := bytes.Index(checkSVG, []byte("?>")); end >= 0 {
+			checkSVG = bytes.TrimSpace(checkSVG[end+2:])
+		}
+	}
+	if bytes.HasPrefix(bytes.ToLower(checkSVG), []byte("<svg")) {
+		return ".svg"
+	}
+	return epub.ImageExtForMIME(http.DetectContentType(data))
+}
+
 // registerArchiveImage assigns a unique output name under images/ for a resolved archive path.
 func (u *unpacker) registerArchiveImage(archivePath string) string {
 	if existing, ok := u.images[archivePath]; ok {
@@ -502,6 +527,19 @@ func (u *unpacker) registerArchiveImage(archivePath string) string {
 	}
 
 	ext := strings.ToLower(path.Ext(archivePath))
+	if epub.ImageTypes[ext] == "" {
+		ext = epub.ImageExtForMIME(u.book.MediaTypes[archivePath])
+	}
+	if epub.ImageTypes[ext] == "" {
+		if data, err := u.book.Read(archivePath); err == nil {
+			ext = detectImageExt(data)
+		}
+	}
+	if epub.ImageTypes[ext] == "" {
+		u.warn = append(u.warn, "skipped unsupported image: "+archivePath)
+		return ""
+	}
+
 	stem := strings.TrimSuffix(path.Base(archivePath), path.Ext(archivePath))
 	if archivePath == u.book.Cover {
 		stem = "cover"
@@ -613,9 +651,9 @@ func (u *unpacker) writeFonts() (int, error) {
 			continue
 		}
 
-		ext := path.Ext(fontPath)
-		stem := strings.TrimSuffix(path.Base(fontPath), ext)
-		outName := epub.UniqueName(seenLower, stem, ext)
+		rawExt := path.Ext(fontPath)
+		stem := strings.TrimSuffix(path.Base(fontPath), rawExt)
+		outName := epub.UniqueName(seenLower, stem, strings.ToLower(rawExt))
 
 		if writtenCount == 0 {
 			if err := os.MkdirAll(fontsDir, 0o755); err != nil {

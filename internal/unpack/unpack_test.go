@@ -217,14 +217,64 @@ func TestUnpackRTLEPUBSetsDirection(t *testing.T) {
 
 	writeTestZip(t, inPath, map[string]string{
 		"META-INF/container.xml": `<container><rootfiles><rootfile full-path="O/b.opf"/></rootfiles></container>`,
-		"O/b.opf":                `<package version="3.0"><metadata><dc:title>كتاب</dc:title><dc:language>ar</dc:language></metadata><manifest><item id="c" href="c.xhtml" media-type="application/xhtml+xml"/></manifest><spine page-progression-direction="rtl"><itemref idref="c"/></spine></package>`,
-		"O/c.xhtml":              `<html><body><h2>الفصل الأول</h2><p>مرحبا بالعالم.</p></body></html>`,
+		"O/b.opf":                `<package version="3.0"><metadata><dc:title>كتاب</dc:title><dc:language>ar</dc:language></metadata><manifest><item id="c" href="c.xhtml" media-type="application/xhtml+xml"/><item id="s" href="s.css" media-type="text/css"/></manifest><spine page-progression-direction="rtl"><itemref idref="c"/></spine></package>`,
+		"O/s.css":                `body { text-align: right; }`,
+		"O/c.xhtml":              `<html><head><link rel="stylesheet" href="s.css"/></head><body><h2>الفصل الأول</h2><p>مرحبا بالعالم.</p><p class="force-right">يدوي.</p></body></html>`,
 	})
-	if _, err := Unpack(inPath, outDir, Options{}); err != nil {
+	if _, err := Unpack(inPath, outDir, Options{Map: map[string]string{"force-right": "right"}}); err != nil {
 		t.Fatal(err)
 	}
 	got := readTestFile(t, filepath.Join(outDir, "book.md"))
 	if !strings.Contains(got, "direction: rtl\n") {
 		t.Errorf("expected direction: rtl in frontmatter:\n%s", got)
+	}
+	if strings.Contains(got, "::: right\n\nمرحبا بالعالم.") {
+		t.Errorf("RTL body text-align: right must not wrap prose in ::: right:\n%s", got)
+	}
+	if !strings.Contains(got, "::: right\n\nيدوي.\n\n:::") {
+		t.Errorf("explicit -map class=right should still work in RTL books:\n%s", got)
+	}
+}
+
+func TestUnpackExtensionlessAndUnsupportedImagesAndImageOnlyTOC(t *testing.T) {
+	dir := t.TempDir()
+	inPath := filepath.Join(dir, "imgs.epub")
+	outDir := filepath.Join(dir, "out")
+
+	writeTestZip(t, inPath, map[string]string{
+		"META-INF/container.xml": `<container><rootfiles><rootfile full-path="O/b.opf"/></rootfiles></container>`,
+		"O/b.opf": `<package version="3.0"><metadata><dc:title>Imgs</dc:title><dc:language>en</dc:language></metadata>
+<manifest>
+  <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+  <item id="c1" href="map.xhtml" media-type="application/xhtml+xml"/>
+  <item id="i1" href="img001" media-type="image/jpeg"/>
+  <item id="i2" href="bad.bmp" media-type="image/bmp"/>
+</manifest>
+<spine><itemref idref="nav"/><itemref idref="c1"/><itemref idref="c1"/></spine></package>`,
+		"O/nav.xhtml": `<html><body><nav epub:type="toc"><ol><li><a href="map.xhtml">World Map</a></li></ol></nav></body></html>`,
+		"O/map.xhtml": `<html><body><p><img src="img001" alt="Map"/></p><p><img src="bad.bmp" alt="Bad"/></p></body></html>`,
+		"O/img001":    "\xff\xd8\xff\xe0jpeg",
+		"O/bad.bmp":   "BMbytes",
+	})
+
+	report, err := Unpack(inPath, outDir, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Images != 1 {
+		t.Errorf("expected 1 supported image, got %d (warnings: %v)", report.Images, report.Warnings)
+	}
+	got := readTestFile(t, filepath.Join(outDir, "book.md"))
+	if strings.Count(got, "## World Map") != 1 {
+		t.Errorf("expected image-only chapter TOC heading exactly once (deduped spine):\n%s", got)
+	}
+	if !strings.Contains(got, "![Map](images/img001.jpg)") {
+		t.Errorf("extensionless JPEG should gain .jpg from MIME type:\n%s", got)
+	}
+	if strings.Contains(got, "bad.bmp") {
+		t.Errorf("unsupported .bmp image should be skipped:\n%s", got)
+	}
+	if ext := detectImageExt([]byte("\xef\xbb\xbf<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"></svg>")); ext != ".svg" {
+		t.Errorf("BOM-prefixed SVG detectImageExt = %q, want .svg", ext)
 	}
 }
