@@ -132,7 +132,33 @@ func ParseXHTML(data []byte) (*html.Node, error) {
 	return html.Parse(bytes.NewReader(expandSelfClosingXHTML(data)))
 }
 
-const maxFileSize = 64 << 20 // 64 MB safety cap per archived entry
+// Safety caps for untrusted archives. archive/zip fails with ErrFormat when an entry decompresses
+// past its declared UncompressedSize64, so the declared sizes are a trustworthy upper bound.
+const (
+	MaxFileSize  = 64 << 20 // per archived entry
+	MaxTotalSize = 1 << 30  // sum of all declared uncompressed entry sizes
+	MaxEntries   = 20000    // number of entries in the archive
+)
+
+// CheckZipLimits rejects archives with too many entries or too much total uncompressed data
+// (zip bombs) before any entry is decompressed.
+func CheckZipLimits(files []*zip.File) error {
+	return checkZipLimits(files, MaxEntries, MaxTotalSize)
+}
+
+func checkZipLimits(files []*zip.File, maxEntries int, maxTotal uint64) error {
+	if len(files) > maxEntries {
+		return fmt.Errorf("archive has too many entries: %d (limit %d)", len(files), maxEntries)
+	}
+	var total uint64
+	for _, file := range files {
+		total += file.UncompressedSize64
+		if total > maxTotal || total < file.UncompressedSize64 { // second check guards overflow
+			return fmt.Errorf("archive is too large when uncompressed (limit %d MB)", maxTotal>>20)
+		}
+	}
+	return nil
+}
 
 // ImageTypes maps supported EPUB image extensions to their MIME types.
 var ImageTypes = map[string]string{
@@ -211,14 +237,18 @@ func (b *Book) Read(name string) ([]byte, error) {
 		return nil, fmt.Errorf("not found in epub: %s", name)
 	}
 
+	if file.UncompressedSize64 > MaxFileSize {
+		return nil, fmt.Errorf("file too large: %s", name)
+	}
+
 	reader, err := file.Open()
 	if err != nil {
 		return nil, err
 	}
 	defer reader.Close()
 
-	data, err := io.ReadAll(io.LimitReader(reader, maxFileSize+1))
-	if err == nil && len(data) > maxFileSize {
+	data, err := io.ReadAll(io.LimitReader(reader, MaxFileSize+1))
+	if err == nil && len(data) > MaxFileSize {
 		err = fmt.Errorf("file too large: %s", name)
 	}
 	return data, err
@@ -256,13 +286,31 @@ func OpenBook(filePath string) (*Book, error) {
 	if err != nil {
 		return nil, err
 	}
+	return newBook(&zipReader.Reader, zipReader)
+}
+
+// OpenBookReader is like OpenBook but reads the EPUB archive from r (size bytes long).
+func OpenBookReader(r io.ReaderAt, size int64) (*Book, error) {
+	zipReader, err := zip.NewReader(r, size)
+	if err != nil {
+		return nil, err
+	}
+	return newBook(zipReader, io.NopCloser(nil))
+}
+
+// newBook takes ownership of closer and closes it if the archive is rejected.
+func newBook(zipReader *zip.Reader, closer io.Closer) (*Book, error) {
+	if err := CheckZipLimits(zipReader.File); err != nil {
+		closer.Close()
+		return nil, err
+	}
 
 	book := &Book{
 		Files:     make(map[string]*zip.File, len(zipReader.File)),
 		Meta:      map[string][]string{},
 		TOC:       map[string]string{},
 		Scrambled: map[string]bool{},
-		closer:    zipReader,
+		closer:    closer,
 	}
 	for _, file := range zipReader.File {
 		cleanName := path.Clean(strings.ReplaceAll(file.Name, "\\", "/"))

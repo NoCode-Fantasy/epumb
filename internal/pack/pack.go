@@ -12,6 +12,7 @@ import (
 	"crypto/sha1"
 	"epubmd/internal/epub"
 	"epubmd/internal/markdown"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -156,9 +157,36 @@ func openInputFS(inputPath string) (fs.FS, io.Closer, error) {
 		if err != nil {
 			return nil, nil, err
 		}
+		if err := epub.CheckZipLimits(zipReader.File); err != nil {
+			zipReader.Close()
+			return nil, nil, fmt.Errorf("%s: %w", inputPath, err)
+		}
 		return zipReader, zipReader, nil
 	}
 	return os.DirFS(inputPath), io.NopCloser(nil), nil
+}
+
+// readInputFile reads name from fsys, refusing files larger than epub.MaxFileSize
+// so a hostile input archive or directory cannot exhaust memory.
+func readInputFile(fsys fs.FS, name string) ([]byte, error) {
+	return readLimited(fsys, name, epub.MaxFileSize)
+}
+
+func readLimited(fsys fs.FS, name string, limit int64) ([]byte, error) {
+	file, err := fsys.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+
+	if info, err := file.Stat(); err == nil && info.Size() > limit {
+		return nil, fmt.Errorf("file too large: %s (limit %d MB)", name, limit>>20)
+	}
+	data, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err == nil && int64(len(data)) > limit {
+		err = fmt.Errorf("file too large: %s (limit %d MB)", name, limit>>20)
+	}
+	return data, err
 }
 
 // Pack compiles a directory or .zip archive containing book.md into an EPUB 3 file.
@@ -173,9 +201,12 @@ func Pack(inputPath, outputPath string, opt Options) (*Report, error) {
 	}
 	defer closer.Close()
 
-	mdBytes, err := fs.ReadFile(inputFS, "book.md")
-	if err != nil {
+	mdBytes, err := readInputFile(inputFS, "book.md")
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("book.md not found in %s: %w", inputPath, err)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("could not read book.md in %s: %w", inputPath, err)
 	}
 
 	p := newPacker(markdown.ParseMD(string(mdBytes)))
@@ -301,7 +332,7 @@ func (p *packer) packImages(inputFS fs.FS, opf *opfBuilder, opt Options, coverOu
 		}
 
 		cleanSrc := path.Clean(strings.ReplaceAll(srcPath, "\\", "/"))
-		data, err := fs.ReadFile(inputFS, cleanSrc)
+		data, err := readInputFile(inputFS, cleanSrc)
 		if err != nil {
 			return "", 0, fmt.Errorf("could not read image: %s: %w", srcPath, err)
 		}
@@ -327,7 +358,7 @@ func (p *packer) packImages(inputFS fs.FS, opf *opfBuilder, opt Options, coverOu
 
 func packFonts(inputFS fs.FS, opf *opfBuilder, fontFiles []string) error {
 	for idx, fontName := range fontFiles {
-		data, err := fs.ReadFile(inputFS, "fonts/"+fontName)
+		data, err := readInputFile(inputFS, "fonts/"+fontName)
 		if err != nil {
 			return err
 		}

@@ -119,13 +119,17 @@ func (p *packer) inlineXHTML(runs []markdown.Run, ch *chapter) string {
 			}
 			for _, t := range tags {
 				if t.on {
-					b.WriteString("<" + t.tag + ">")
+					b.WriteString("<")
+					b.WriteString(t.tag)
+					b.WriteString(">")
 				}
 			}
 			xml.EscapeText(&b, []byte(r.Text))
 			for i := len(tags) - 1; i >= 0; i-- {
 				if tags[i].on {
-					b.WriteString("</" + tags[i].tag + ">")
+					b.WriteString("</")
+					b.WriteString(tags[i].tag)
+					b.WriteString(">")
 				}
 			}
 		}
@@ -142,7 +146,10 @@ func (p *packer) chapters() []*chapter {
 
 	closeList := func() {
 		if listTag != "" {
-			cur.body.WriteString("</" + listTag + ">\n")
+			cur.body.WriteString("</")
+			cur.body.WriteString(listTag)
+			cur.body.WriteString(">\n")
+
 			listTag = ""
 		}
 	}
@@ -241,7 +248,10 @@ func (p *packer) writeBlock(ch *chapter, block markdown.Block, wantList string, 
 
 	case markdown.KindListItem:
 		if *listTag == "" {
-			ch.body.WriteString("<" + wantList + ">\n")
+			ch.body.WriteString("<")
+			ch.body.WriteString(wantList)
+			ch.body.WriteString(">\n")
+
 			*listTag = wantList
 		}
 		fmt.Fprintf(&ch.body, "<li>%s</li>\n", p.inlineXHTML(block.Runs, ch))
@@ -264,7 +274,13 @@ func (p *packer) writeBlock(ch *chapter, block markdown.Block, wantList string, 
 				tag = "th"
 			}
 			for _, cell := range row {
-				ch.body.WriteString("<" + tag + ">" + p.inlineXHTML(cell, ch) + "</" + tag + ">")
+				ch.body.WriteString("<")
+				ch.body.WriteString(tag)
+				ch.body.WriteString(">")
+				ch.body.WriteString(p.inlineXHTML(cell, ch))
+				ch.body.WriteString("</")
+				ch.body.WriteString(tag)
+				ch.body.WriteString(">")
 			}
 			ch.body.WriteString("</tr>\n")
 		}

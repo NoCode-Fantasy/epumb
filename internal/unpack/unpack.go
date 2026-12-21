@@ -117,7 +117,11 @@ func Unpack(inputPath, outputDir string, opt Options) (*Report, error) {
 		return nil, err
 	}
 	defer book.Close()
+	return unpackBook(book, inputPath, outputDir, opt)
+}
 
+// unpackBook runs the conversion on an already opened book; inputPath is only used for the title fallback.
+func unpackBook(book *epub.Book, inputPath, outputDir string, opt Options) (*Report, error) {
 	// Refuse to overwrite an existing book.md so manual edits are never lost.
 	mdPath := filepath.Join(outputDir, "book.md")
 	if _, err := os.Stat(mdPath); err == nil {
@@ -168,15 +172,26 @@ func Unpack(inputPath, outputDir string, opt Options) (*Report, error) {
 	return u.buildReport(mdPath, mainBlocks, len(notes), imageCount, fontCount, removedNames), nil
 }
 
+// maxSpineBytes caps the total size of spine documents, since every parsed DOM is kept in memory
+// until the Markdown is rendered. A variable so tests can lower it.
+var maxSpineBytes = 256 << 20
+
 // loadDocuments parses spine XHTML documents, detects footnotes, and builds a scoped CSS
 // stylesheet per spine file from its linked stylesheets and inline <style> blocks.
 func (u *unpacker) loadDocuments() (map[string]*html.Node, error) {
 	docs := make(map[string]*html.Node, len(u.book.Spine))
+	spineBytes := 0
 	for _, filePath := range u.book.Spine {
+		if docs[filePath] != nil {
+			continue // duplicate spine entries must not be parsed (or counted) twice
+		}
 		data, err := u.book.Read(filePath)
 		if err != nil {
 			u.warn = append(u.warn, err.Error())
 			continue
+		}
+		if spineBytes += len(data); spineBytes > maxSpineBytes {
+			return nil, fmt.Errorf("book text is too large: spine documents exceed %d MB", maxSpineBytes>>20)
 		}
 		if !utf8.Valid(data) {
 			u.warn = append(u.warn, "file is not valid UTF-8, characters may be corrupted: "+filePath)
