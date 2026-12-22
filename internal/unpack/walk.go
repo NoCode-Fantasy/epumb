@@ -5,6 +5,7 @@ import (
 	"epubmd/internal/markdown"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/net/html"
 )
@@ -107,13 +108,14 @@ type walkContext struct {
 }
 
 type walker struct {
-	unpacker  *unpacker
-	file      string
-	sheet     *sheet
-	blocks    []unpackBlock
-	ancestors []ancestor // push/pop stack used only when sheet has descendant/child rules
-	allowNote *html.Node // when extracting a footnote body, allow walking this specific node
-	skipNode  *html.Node // skip a specific node (e.g. leading backlink marker) without mutating the DOM
+	unpacker     *unpacker
+	file         string
+	sheet        *sheet
+	blocks       []unpackBlock
+	ancestors    []ancestor // push/pop stack used only when sheet has descendant/child rules
+	allowNote    *html.Node // when extracting a footnote body, allow walking this specific node
+	skipNode     *html.Node // skip a specific node (e.g. leading backlink marker) without mutating the DOM
+	skippedNotes bool       // true when a note body was skipped in the main body flow
 }
 
 func (w *walker) pushAncestor(tag, id string, classes []string) bool {
@@ -126,7 +128,7 @@ func (w *walker) pushAncestor(tag, id string, classes []string) bool {
 
 // isSceneBreak reports whether text consists solely of ornament characters (excluding plain "ooo" words).
 func isSceneBreak(text string) bool {
-	return len(text) <= 24 && sceneBreakRe.MatchString(text) &&
+	return utf8.RuneCountInString(text) <= 24 && sceneBreakRe.MatchString(text) &&
 		strings.IndexFunc(text, func(r rune) bool { return r != 'o' && r != ' ' }) >= 0
 }
 
@@ -318,7 +320,11 @@ func (w *walker) computeStyle(node *html.Node, ctx walkContext) (computed style,
 
 // block recursively converts a block-level HTML subtree into unpackBlocks.
 func (w *walker) block(node *html.Node, ctx walkContext) {
-	if node == w.skipNode || (w.unpacker.noteBodies[node] && node != w.allowNote) {
+	if node == w.skipNode {
+		return
+	}
+	if w.unpacker.noteBodies[node] && node != w.allowNote {
+		w.skippedNotes = true
 		return
 	}
 	st, action, visible, id, classes := w.computeStyle(node, ctx)

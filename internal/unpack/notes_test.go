@@ -177,6 +177,9 @@ func TestSeparateEndnotesFileExtracted(t *testing.T) {
 			t.Errorf("missing %q in:\n%s", want, got)
 		}
 	}
+	if strings.Contains(got, "## Notes") {
+		t.Errorf("emptied endnotes file should not leave a dangling ## Notes heading:\n%s", got)
+	}
 }
 
 func TestExtractNotesDoesNotMutateDOM(t *testing.T) {

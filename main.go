@@ -16,7 +16,7 @@ import (
 // CLI Entrypoint & Argument Parsing
 // ============================================================================
 
-var version = "dev"
+var version = "0.2.0"
 
 const usage = `usage:
   epubmd unpack [options] book.epub [output_dir]

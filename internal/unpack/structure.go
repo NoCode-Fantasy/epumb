@@ -61,6 +61,12 @@ func textRuneCount(blocks []markdown.Block) int {
 			total += utf8.RuneCountInString(markdown.PlainText(b.Runs))
 		case markdown.KindCode:
 			total += utf8.RuneCountInString(b.Code)
+		case markdown.KindTable:
+			for _, row := range b.Rows {
+				for _, cell := range row {
+					total += utf8.RuneCountInString(markdown.PlainText(cell))
+				}
+			}
 		}
 	}
 	return total

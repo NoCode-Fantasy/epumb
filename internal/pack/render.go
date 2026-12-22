@@ -299,10 +299,10 @@ func (p *packer) writeBlock(ch *chapter, block markdown.Block, wantList string, 
 }
 
 // wrapXHTMLPage wraps body markup in a complete EPUB 3 XHTML document shell.
-func wrapXHTMLPage(lang string, rtl bool, title, body string) string {
+func wrapXHTMLPage(lang, dir, title, body string) string {
 	dirAttr := ""
-	if rtl {
-		dirAttr = ` dir="rtl"`
+	if dir != "" {
+		dirAttr = ` dir="` + dir + `"`
 	}
 	return fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE html>

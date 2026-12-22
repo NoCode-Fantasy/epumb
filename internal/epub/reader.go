@@ -134,6 +134,7 @@ func expandSelfClosingXHTML(data []byte) []byte {
 
 // ParseXHTML expands self-closing non-void XHTML tags (e.g. <title/>, <a id="x"/>) before lenient HTML5 parsing.
 func ParseXHTML(data []byte) (*html.Node, error) {
+	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
 	return html.Parse(bytes.NewReader(expandSelfClosingXHTML(data)))
 }
 
@@ -349,6 +350,9 @@ func Resolve(baseFile, href string) (filePath, fragment string) {
 	if href == "" {
 		return path.Clean(strings.ReplaceAll(baseFile, "\\", "/")), fragment
 	}
+	if strings.HasPrefix(href, "/") {
+		return strings.TrimPrefix(path.Clean(href), "/"), fragment
+	}
 	return path.Join(path.Dir(strings.ReplaceAll(baseFile, "\\", "/")), href), fragment
 }
 
@@ -536,7 +540,8 @@ func (b *Book) readOPF(opfPath string) (navPath, ncxPath string, err error) {
 		if mt == "text/css" {
 			b.CSS = append(b.CSS, itemPath)
 		}
-		if slices.Contains(props, "cover-image") || (coverItemID != "" && item.ID == coverItemID && strings.HasPrefix(mt, "image/")) {
+		coverMatch := coverItemID != "" && (item.ID == coverItemID || item.Href == coverItemID) && strings.HasPrefix(mt, "image/")
+		if slices.Contains(props, "cover-image") || (b.Cover == "" && coverMatch) {
 			b.Cover = itemPath
 		}
 		if slices.Contains(props, "nav") {
@@ -560,6 +565,10 @@ func (b *Book) readOPF(opfPath string) (navPath, ncxPath string, err error) {
 
 	return navPath, ncxPath, nil
 }
+
+// ============================================================================
+// TOC Reading (EPUB 3 Nav & NCX)
+// ============================================================================
 
 // readNav populates b.TOC from an EPUB 3 HTML Navigation Document (<nav epub:type="toc">).
 func (b *Book) readNav(navPath string) {

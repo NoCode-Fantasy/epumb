@@ -56,7 +56,7 @@ func (r *Report) WriteSummary(w io.Writer) {
 }
 
 // ============================================================================
-// ZIP Writer & Input FS
+// ZIP Writer & Compression
 // ============================================================================
 
 // ZIP stores local time as a DOS date/time. A zero date means "1980-00-00", which is invalid and
@@ -93,8 +93,18 @@ func bestCompressMethod(data []byte) uint16 {
 	return zip.Store
 }
 
-func detectRTL(meta markdown.Meta) bool {
-	return epub.IsRTL(meta.Get("direction"), meta.Get("language"))
+// resolveDirection returns "rtl" for RTL books, "ltr" only for an explicit LTR override
+// on an RTL-language book (so normal LTR books omit direction attributes), or "".
+func resolveDirection(meta markdown.Meta) string {
+	dir := meta.Get("direction")
+	lang := meta.Get("language")
+	if epub.IsRTL(dir, lang) {
+		return "rtl"
+	}
+	if strings.EqualFold(strings.TrimSpace(dir), "ltr") && epub.IsRTL("", lang) {
+		return "ltr"
+	}
+	return ""
 }
 
 // epubWriter writes entries to a zip archive and latches the first error encountered.
@@ -147,6 +157,41 @@ func (e *epubWriter) writeText(name, content string) {
 	e.writeBytes(name, []byte(content), zip.Deflate)
 }
 
+// ============================================================================
+// Input Filesystem & Limits
+// ============================================================================
+
+// unwrapZipRoot returns a sub-FS when a zip archive wraps book.md inside a single top-level directory.
+func unwrapZipRoot(zipReader *zip.ReadCloser) fs.FS {
+	top := ""
+	for _, f := range zipReader.File {
+		name := strings.TrimPrefix(path.Clean(strings.ReplaceAll(f.Name, "\\", "/")), "/")
+		if name == "" || name == "." {
+			continue
+		}
+		first, _, hasSlash := strings.Cut(name, "/")
+		if first == "__MACOSX" {
+			continue
+		}
+		if !hasSlash && !f.FileInfo().IsDir() {
+			return zipReader
+		}
+		if top == "" {
+			top = first
+		} else if first != top {
+			return zipReader
+		}
+	}
+	if top != "" {
+		if _, err := fs.Stat(zipReader, top+"/book.md"); err == nil {
+			if sub, err := fs.Sub(zipReader, top); err == nil {
+				return sub
+			}
+		}
+	}
+	return zipReader
+}
+
 // openInputFS opens either a directory or a .zip archive (enforcing zip safety limits).
 func openInputFS(inputPath string) (fs.FS, io.Closer, error) {
 	if strings.HasSuffix(strings.ToLower(inputPath), ".zip") {
@@ -157,6 +202,9 @@ func openInputFS(inputPath string) (fs.FS, io.Closer, error) {
 		if err := epub.CheckZipLimits(zipReader.File); err != nil {
 			zipReader.Close()
 			return nil, nil, fmt.Errorf("%s: %w", inputPath, err)
+		}
+		if _, err := fs.Stat(zipReader, "book.md"); errors.Is(err, fs.ErrNotExist) {
+			return unwrapZipRoot(zipReader), zipReader, nil
 		}
 		return zipReader, zipReader, nil
 	}
@@ -222,7 +270,7 @@ func Pack(inputPath, outputPath string, opt Options) (*Report, error) {
 	if lang == "" {
 		lang = "und"
 	}
-	isRTL := detectRTL(meta)
+	dir := resolveDirection(meta)
 
 	bookID := meta.Get("identifier")
 	if bookID == "" {
@@ -246,6 +294,10 @@ func Pack(inputPath, outputPath string, opt Options) (*Report, error) {
 	}
 	fontStyleCSS, fontFiles := p.fontCSS(fontFiles)
 
+	if err := os.MkdirAll(filepath.Dir(outputPath), 0o755); err != nil {
+		return nil, err
+	}
+
 	// Create temporary output file; defers run LIFO so tmpFile closes before removal on error.
 	tmpFile, err := os.CreateTemp(filepath.Dir(outputPath), ".epubmd-*")
 	if err != nil {
@@ -259,7 +311,7 @@ func Pack(inputPath, outputPath string, opt Options) (*Report, error) {
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`)
 	writer.writeText("OEBPS/styles/style.css", fontStyleCSS+baseCSS)
 
-	opf := &opfBuilder{writer: writer, lang: lang, rtl: isRTL}
+	opf := &opfBuilder{writer: writer, lang: lang, dir: dir}
 	opf.addManifestItem("css", "styles/style.css", "text/css", "")
 
 	coverImgID, shrunkCount, err := p.packImages(inputFS, opf, opt, coverOutName)

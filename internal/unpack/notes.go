@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"golang.org/x/net/html"
 )
@@ -82,7 +83,7 @@ func (u *unpacker) findNotes(docs map[string]*html.Node) {
 			noteID := ctx.noteIDByNode[targetBlock]
 			if noteID == "" {
 				// Skip overly long containers; likely a section/chapter anchor rather than a footnote.
-				if len(textOf(targetBlock)) > 3000 {
+				if utf8.RuneCountInString(textOf(targetBlock)) > 3000 {
 					return
 				}
 
@@ -101,6 +102,10 @@ func (u *unpacker) findNotes(docs map[string]*html.Node) {
 	}
 }
 
+// ============================================================================
+// Note Target Heuristics
+// ============================================================================
+
 func (u *unpacker) isInsideNote(node *html.Node) bool {
 	for cur := node; cur != nil; cur = cur.Parent {
 		if u.noteBodies[cur] {
@@ -118,7 +123,6 @@ func hasAncestor(node, ancestor *html.Node) bool {
 	}
 	return false
 }
-
 
 func isInIndexContext(anchor *html.Node, filePath string) bool {
 	if hasClassToken(path.Base(filePath), indexClassTokens...) {
@@ -327,10 +331,6 @@ func (u *unpacker) resolveNoteTarget(anchor *html.Node, filePath string, ctx *no
 // leadingNoteMarkRe strips an unambiguous plain-text back-link marker ("[1] ", "(2) ", "2) ", "* ",
 // "<sup>1</sup> "). Bare "N. " (e.g. "2. Dünya Savaşı", "1914. ...") is intentionally NOT matched
 // because ordinal numbers and years start real note prose.
-// ============================================================================
-// Footnote Detection
-// ============================================================================
-
 var (
 	leadingNoteMarkRe = regexp.MustCompile(
 		`^(?:<sup>\\?[\[(]?(?:\d{1,4}|(?:\\\*){1,3}|†|‡)[\]).]?</sup>` +

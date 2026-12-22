@@ -122,10 +122,6 @@ var (
 
 // Patterns recognize common non-book boilerplate pages and back-matter headings
 // across major languages (EN, TR, DE, FR, ES, IT, PT, NL, PL, RU).
-// ============================================================================
-// Multilingual Boilerplate Patterns
-// ============================================================================
-
 var (
 	junkFileRe   = regexp.MustCompile(`^(toc|nav|contents|icindekiler|inhalt|sommaire|indice|sumario|inhoud|copyright|kunye|impressum|colophon|title|titlepage|halftitle|ickapak)\d*$|aboutthe(author|publisher)|about_the_(author|publisher)|otherbooks|alsoby|_(cop|toc|tp|adc|ath)_`)
 	junkHeadRe   = regexp.MustCompile(`^(contents|tableofcontents|icindekiler|inhalt|inhaltsverzeichnis|sommaire|tabledesmatieres|indice|sumario|inhoud|spistresci|содержание|оглавление|copyright|kunye|impressum|colophon|titlepage|abouttheauthor|aboutthepublisher|alsoby.*|otherbooks.*|bythesameauthor|booksby.*|yazarhakkinda|yazarindiger.*|uberdenautor|aproposdelauteur|sobreelautor|sobreoautor)$`)

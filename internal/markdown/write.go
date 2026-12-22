@@ -55,9 +55,9 @@ func formatCodeSpan(s string) string {
 }
 
 var (
-	blockStartRe     = regexp.MustCompile(`^(#|- |:::|\||---)`)
-	olStartRe        = regexp.MustCompile(`^(\d+)\. `)
-	noteDefStartRe   = regexp.MustCompile(`^(\[\^[^\]\s]+\]):`)
+	blockStartRe   = regexp.MustCompile(`^(#|- |:::|\||---)`)
+	olStartRe      = regexp.MustCompile(`^(\d+)\. `)
+	noteDefStartRe = regexp.MustCompile(`^(\[\^[^\]\s]+\]):`)
 )
 
 // guardBlockStart escapes line-leading tokens that ParseMD would interpret as block syntax.

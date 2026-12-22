@@ -183,6 +183,10 @@ func unpackBook(book *epub.Book, inputPath, outputDir string, opt Options) (*Rep
 	return u.buildReport(mdPath, mainBlocks, len(notes), imageCount, fontCount, removedNames), nil
 }
 
+// ============================================================================
+// Document Loading & Section Extraction
+// ============================================================================
+
 // maxSpineBytes caps the total size of spine documents, since every parsed DOM is kept in memory
 // until the Markdown is rendered. A variable so tests can lower it.
 var maxSpineBytes = 256 << 20
@@ -350,6 +354,11 @@ func (u *unpacker) extractSections(docs map[string]*html.Node, coverName *string
 		if len(ubs) == 0 {
 			continue
 		}
+		if w.skippedNotes {
+			if rem := unpackBlocksToBlocks(ubs); textRuneCount(rem) == 0 && !hasAnyImage(rem) {
+				continue
+			}
+		}
 
 		tocLabel := u.book.TOC[filePath]
 		blocks := u.sectionHeading(ubs, tocLabel)
@@ -511,6 +520,10 @@ func renderBookMarkdown(meta markdown.Meta, mainBlocks []markdown.Block, notes [
 	return out.String(), referenced
 }
 
+// ============================================================================
+// Image Registration
+// ============================================================================
+
 func detectImageExt(data []byte) string {
 	trimmed := bytes.TrimSpace(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))
 	if len(trimmed) >= 12 && bytes.HasPrefix(trimmed, []byte("RIFF")) && bytes.Equal(trimmed[8:12], []byte("WEBP")) {
@@ -612,6 +625,7 @@ func (u *unpacker) writeOutput(mdPath, mdText, removedText string, referencedImg
 	// Write book.md last via temp+rename so its presence signals a completed unpack.
 	tmpPath := mdPath + ".tmp"
 	if err := os.WriteFile(tmpPath, []byte(mdText), 0o644); err != nil {
+		os.Remove(tmpPath)
 		return imageCount, fontCount, err
 	}
 	if err := os.Rename(tmpPath, mdPath); err != nil {

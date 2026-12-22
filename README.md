@@ -45,8 +45,8 @@ go test -fuzz=FuzzUnpack ./internal/unpack
 
 ```sh
 epubmd unpack [options] book.epub [output_dir]        # default: <stem> (or <name>_md if extensionless)
-epubmd pack   [options] dir|archive.zip [output.epub] # default: <abs_input>.clean.epub
-epubmd version
+epubmd pack   [options] dir|archive.zip [output.epub] # default: <abs_input>.clean.epub (single-folder .zip ok)
+epubmd version                                        # defaults to 0.2.0 (-ldflags="-X main.version=...")
 ```
 
 Flags may appear before or after positional arguments (`parseArgs` continues parsing past paths).
@@ -147,7 +147,7 @@ internal/pack/
 
 ## Key Design Decisions & Invariants
 
-- **Data safety first:** `unpack` refuses to overwrite an existing `book.md`, extracts only images reachable from kept prose/footnotes, and writes `book.md` last via `.tmp` + rename. `pack` writes to a temp file in the destination dir and atomically renames on success.
+- **Data safety first:** `unpack` refuses to overwrite an existing `book.md`, extracts only images reachable from kept prose/footnotes, and writes `book.md` last via `.tmp` + rename. `pack` creates missing output parent dirs, writes to a temp file in the destination dir, and atomically renames on success.
 - **XHTML before HTML5 parsing:** `epub.ParseXHTML` expands non-void self-closing tags (`<title/>`, `<a id="x"/>`) while ignoring comments, CDATA, and quoted attributes before passing bytes to `golang.org/x/net/html`.
 - **No silent text loss on links:** Non-footnote internal links (indexes, cross-refs, mid-paragraph anchors, >3000-char blocks) are never treated as footnotes. Footnote bodies are extracted without mutating the DOM.
 - **Direction preservation:** Explicit `page-progression-direction` / `dir` on the OPF is preserved—including `direction: ltr` overrides on RTL-language (`ar`, `he`, `fa`, `ur`, ...) books. Normal LTR-language books omit `direction` to keep frontmatter clean.

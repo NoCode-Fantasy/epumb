@@ -209,6 +209,9 @@ func TestPackRTLAndLandmarksAndA11yAndNCXDepth(t *testing.T) {
 			if strings.Contains(opf, `page-progression-direction="rtl"`) != tc.wantRTL {
 				t.Errorf("OPF RTL mismatch (want %v):\n%s", tc.wantRTL, opf)
 			}
+			if tc.name == "Explicit LTR overrides Arabic" && !strings.Contains(opf, `page-progression-direction="ltr"`) {
+				t.Errorf("expected explicit LTR attribute in OPF:\n%s", opf)
+			}
 			if strings.Contains(opf, `name="direction"`) {
 				t.Errorf("direction should not be emitted as <meta name=\"direction\">:\n%s", opf)
 			}
@@ -219,6 +222,9 @@ func TestPackRTLAndLandmarksAndA11yAndNCXDepth(t *testing.T) {
 			ch := readEntry(t, zr, "OEBPS/text/ch001.xhtml")
 			if strings.Contains(ch, `dir="rtl"`) != tc.wantRTL {
 				t.Errorf("XHTML dir=\"rtl\" mismatch (want %v):\n%s", tc.wantRTL, ch)
+			}
+			if tc.name == "Explicit LTR overrides Arabic" && !strings.Contains(ch, `dir="ltr"`) {
+				t.Errorf("expected explicit dir=\"ltr\" in XHTML:\n%s", ch)
 			}
 			if strings.Contains(tc.body, "[^1]") {
 				noteCh := readEntry(t, zr, "OEBPS/text/ch002.xhtml")
@@ -339,6 +345,30 @@ func TestPackFromZipArchive(t *testing.T) {
 	}
 	if report.Chapters != 1 {
 		t.Errorf("expected 1 chapter, got %d", report.Chapters)
+	}
+
+	wrappedZip := filepath.Join(dir, "wrapped.zip")
+	f2, err := os.Create(wrappedZip)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw2 := zip.NewWriter(f2)
+	w2, _ := zw2.Create("book/book.md")
+	io.WriteString(w2, "---\ntitle: Wrapped\nlanguage: en\n---\n\n## One\n\n![Pic](images/pic.jpg)\n")
+	wi, _ := zw2.Create("book/images/pic.jpg")
+	wi.Write(generateNoiseJPEG(t))
+	wm, _ := zw2.Create("__MACOSX/book/._book.md")
+	io.WriteString(wm, "junk")
+	zw2.Close()
+	f2.Close()
+
+	nestedOut := filepath.Join(dir, "sub", "dir", "wrapped.epub")
+	report2, err := Pack(wrappedZip, nestedOut, Options{})
+	if err != nil {
+		t.Fatalf("wrapped zip pack into missing parent dirs failed: %v", err)
+	}
+	if report2.Chapters != 1 || report2.Images != 1 {
+		t.Errorf("unexpected wrapped zip report: %+v", report2)
 	}
 }
 

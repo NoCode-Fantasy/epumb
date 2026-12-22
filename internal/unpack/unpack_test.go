@@ -348,10 +348,37 @@ func TestUnpackNoSmallImagesAndFontsAndSummary(t *testing.T) {
 	}
 
 	// isSceneBreak positive and negative checks.
-	if !isSceneBreak("* * *") || !isSceneBreak("◊") {
+	if !isSceneBreak("* * *") || !isSceneBreak("◊") || !isSceneBreak("⁂ ⁂ ⁂ ⁂ ⁂ ⁂ ⁂ ⁂ ⁂") {
 		t.Error("expected ornament strings to match isSceneBreak")
 	}
 	if isSceneBreak("ooo") || isSceneBreak(strings.Repeat("*", 30)) {
 		t.Error("expected plain 'ooo' and >24-char strings not to match isSceneBreak")
+	}
+}
+
+func TestUnpackTableOnlyChapterAndUnicodeSceneBreak(t *testing.T) {
+	dir := t.TempDir()
+	inPath := filepath.Join(dir, "tbl.epub")
+	outDir := filepath.Join(dir, "out")
+
+	writeTestZip(t, inPath, map[string]string{
+		"META-INF/container.xml": `<container><rootfiles><rootfile full-path="O/b.opf"/></rootfiles></container>`,
+		"O/b.opf": `<package version="3.0"><metadata><dc:title>Tables</dc:title><dc:language>en</dc:language></metadata>
+<manifest>
+  <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+  <item id="t1" href="tbl.xhtml" media-type="application/xhtml+xml"/>
+</manifest>
+<spine><itemref idref="nav"/><itemref idref="t1"/></spine></package>`,
+		"O/nav.xhtml": `<html><body><nav epub:type="toc"><ol><li><a href="tbl.xhtml">Data Table</a></li></ol></nav></body></html>`,
+		"O/tbl.xhtml": `<html><body><table><tr><th>K</th><th>V</th></tr><tr><td>A</td><td>1</td></tr></table><p>⁂ ⁂ ⁂ ⁂ ⁂ ⁂ ⁂ ⁂ ⁂</p><p>After.</p></body></html>`,
+	})
+	if _, err := Unpack(inPath, outDir, Options{}); err != nil {
+		t.Fatal(err)
+	}
+	got := readTestFile(t, filepath.Join(outDir, "book.md"))
+	for _, want := range []string{"## Data Table", "| K | V |", "* * *"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
 	}
 }

@@ -584,6 +584,34 @@ func TestEndToEndNonFictionAndRTLAndMessyTorture(t *testing.T) {
 		}
 	})
 
+	t.Run("LTR override on Arabic round-trip", func(t *testing.T) {
+		dir := t.TempDir()
+		inEPUB := filepath.Join(dir, "ar_ltr.epub")
+		work1 := filepath.Join(dir, "work1")
+		packed := filepath.Join(dir, "packed.epub")
+		work2 := filepath.Join(dir, "work2")
+
+		writeTestZip(t, inEPUB, map[string]string{
+			"META-INF/container.xml": `<container><rootfiles><rootfile full-path="O/b.opf"/></rootfiles></container>`,
+			"O/b.opf":                `<package version="3.0"><metadata><dc:title>Kitab</dc:title><dc:language>ar</dc:language></metadata><manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine page-progression-direction="ltr"><itemref idref="c1"/></spine></package>`,
+			"O/c1.xhtml":             `<html><body><h2>One</h2><p>Left-to-right text.</p></body></html>`,
+		})
+		if _, err := unpack.Unpack(inEPUB, work1, unpack.Options{}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pack.Pack(work1, packed, pack.Options{}); err != nil {
+			t.Fatal(err)
+		}
+		validateEPUB3(t, packed)
+		if _, err := unpack.Unpack(packed, work2, unpack.Options{}); err != nil {
+			t.Fatal(err)
+		}
+		md2 := readTestFile(t, filepath.Join(work2, "book.md"))
+		if !strings.Contains(md2, "direction: ltr\n") {
+			t.Errorf("direction: ltr lost across unpack -> pack -> unpack:\n%s", md2)
+		}
+	})
+
 	t.Run("German multilingual messy book with non-manifest cover", func(t *testing.T) {
 		dir := t.TempDir()
 		inEPUB := filepath.Join(dir, "de.epub")

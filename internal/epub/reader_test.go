@@ -399,3 +399,39 @@ func TestCoverEmptyIDAndMIMENormalizationAndMetaKeySanitization(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveRootRelativeParseXHTMLBOMAndCoverHref(t *testing.T) {
+	gotFile, gotFrag := Resolve("OEBPS/text/ch1.xhtml", "/OEBPS/images/pic.jpg#p1")
+	if gotFile != "OEBPS/images/pic.jpg" || gotFrag != "p1" {
+		t.Errorf("Resolve root-relative = (%q, %q), want (OEBPS/images/pic.jpg, p1)", gotFile, gotFrag)
+	}
+
+	doc, err := ParseXHTML([]byte("\xef\xbb\xbf<html><body><p>BOM</p></body></html>"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(nodePlainText(doc), "BOM") {
+		t.Errorf("ParseXHTML dropped BOM-prefixed body text: %q", nodePlainText(doc))
+	}
+
+	inPath := filepath.Join(t.TempDir(), "cover_href.epub")
+	writeZip(t, inPath, map[string]string{
+		"META-INF/container.xml": `<container><rootfiles><rootfile full-path="O/c.opf"/></rootfiles></container>`,
+		"O/c.opf": `<package version="2.0"><metadata><dc:title>Cov</dc:title><meta name="cover" content="images/cover.jpg"/></metadata>
+<manifest>
+  <item id="cov-id" href="images/cover.jpg" media-type="image/jpeg"/>
+  <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+</manifest>
+<spine><itemref idref="c1"/></spine></package>`,
+		"O/images/cover.jpg": "jpg",
+		"O/ch1.xhtml":        `<html><body><p>Text</p></body></html>`,
+	})
+	book, err := OpenBook(inPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer book.Close()
+	if book.Cover != "O/images/cover.jpg" {
+		t.Errorf("EPUB 2 cover href match failed: got %q, want O/images/cover.jpg", book.Cover)
+	}
+}

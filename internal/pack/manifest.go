@@ -184,7 +184,7 @@ func modifiedTimestamp() string {
 type opfBuilder struct {
 	writer   *epubWriter
 	lang     string
-	rtl      bool
+	dir      string
 	manifest strings.Builder
 	spine    strings.Builder
 }
@@ -199,7 +199,7 @@ func (b *opfBuilder) addManifestItem(id, href, mediaType, props string) {
 }
 
 func (b *opfBuilder) addXHTMLToSpine(id, filename, body, pageTitle, props string) {
-	b.writer.writeText("OEBPS/text/"+filename, wrapXHTMLPage(b.lang, b.rtl, pageTitle, body))
+	b.writer.writeText("OEBPS/text/"+filename, wrapXHTMLPage(b.lang, b.dir, pageTitle, body))
 	b.addManifestItem(id, "text/"+filename, "application/xhtml+xml", props)
 	fmt.Fprintf(&b.spine, "<itemref idref=\"%s\"/>\n", id)
 }
@@ -318,8 +318,8 @@ func (b *opfBuilder) renderOPF(bookID, title string, meta markdown.Meta, coverIm
 	}
 
 	spineAttrs := `toc="ncx"`
-	if b.rtl {
-		spineAttrs += ` page-progression-direction="rtl"`
+	if b.dir != "" {
+		spineAttrs += ` page-progression-direction="` + b.dir + `"`
 	}
 
 	return fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>

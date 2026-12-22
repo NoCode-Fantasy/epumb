@@ -50,7 +50,7 @@ func TestRecompressJPEGSkipsRotatedAndTinySavings(t *testing.T) {
 	binary.LittleEndian.PutUint32(tiff[4:8], 8)
 	binary.LittleEndian.PutUint16(tiff[8:10], 1)
 	binary.LittleEndian.PutUint16(tiff[10:12], 0x0112) // Orientation tag
-	binary.LittleEndian.PutUint16(tiff[12:14], 3)     // SHORT
+	binary.LittleEndian.PutUint16(tiff[12:14], 3)      // SHORT
 	binary.LittleEndian.PutUint32(tiff[14:18], 1)
 	binary.LittleEndian.PutUint16(tiff[18:20], 6) // rotate 90 CW
 
