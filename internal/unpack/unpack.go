@@ -11,7 +11,6 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
-	"net/http"
 	"os"
 	"path"
 	"path/filepath"
@@ -525,11 +524,17 @@ func renderBookMarkdown(meta markdown.Meta, mainBlocks []markdown.Block, notes [
 // ============================================================================
 
 func detectImageExt(data []byte) string {
-	trimmed := bytes.TrimSpace(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))
-	if len(trimmed) >= 12 && bytes.HasPrefix(trimmed, []byte("RIFF")) && bytes.Equal(trimmed[8:12], []byte("WEBP")) {
+	switch {
+	case bytes.HasPrefix(data, []byte("\xff\xd8\xff")):
+		return ".jpg"
+	case bytes.HasPrefix(data, []byte("\x89PNG\r\n\x1a\n")):
+		return ".png"
+	case bytes.HasPrefix(data, []byte("GIF87a")) || bytes.HasPrefix(data, []byte("GIF89a")):
+		return ".gif"
+	case len(data) >= 12 && bytes.HasPrefix(data, []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP")):
 		return ".webp"
 	}
-	checkSVG := trimmed
+	checkSVG := bytes.TrimSpace(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))
 	if bytes.HasPrefix(checkSVG, []byte("<?xml")) {
 		if end := bytes.Index(checkSVG, []byte("?>")); end >= 0 {
 			checkSVG = bytes.TrimSpace(checkSVG[end+2:])
@@ -538,7 +543,7 @@ func detectImageExt(data []byte) string {
 	if bytes.HasPrefix(bytes.ToLower(checkSVG), []byte("<svg")) {
 		return ".svg"
 	}
-	return epub.ImageExtForMIME(http.DetectContentType(data))
+	return ""
 }
 
 // registerArchiveImage assigns a unique output name under images/ for a resolved archive path.

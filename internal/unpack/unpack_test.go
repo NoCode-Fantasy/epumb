@@ -278,8 +278,20 @@ func TestUnpackExtensionlessAndUnsupportedImagesAndImageOnlyTOC(t *testing.T) {
 	if strings.Contains(got, "bad.bmp") {
 		t.Errorf("unsupported .bmp image should be skipped:\n%s", got)
 	}
-	if ext := detectImageExt([]byte("\xef\xbb\xbf<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"></svg>")); ext != ".svg" {
-		t.Errorf("BOM-prefixed SVG detectImageExt = %q, want .svg", ext)
+	for _, tc := range []struct {
+		data []byte
+		want string
+	}{
+		{[]byte("\xff\xd8\xff\xe0jpeg"), ".jpg"},
+		{[]byte("\x89PNG\r\n\x1a\npng"), ".png"},
+		{[]byte("GIF89agif"), ".gif"},
+		{[]byte("RIFF1234WEBPwebp"), ".webp"},
+		{[]byte("\xef\xbb\xbf<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"), ".svg"},
+		{[]byte("BMbytes"), ""},
+	} {
+		if ext := detectImageExt(tc.data); ext != tc.want {
+			t.Errorf("detectImageExt(%q) = %q, want %q", tc.data, ext, tc.want)
+		}
 	}
 }
 

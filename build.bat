@@ -1,6 +1,6 @@
 @echo off
 
-set version=0.2.0
+set version=0.2.1
 
 REM Build: Windows AMD64
 set GOOS=windows
