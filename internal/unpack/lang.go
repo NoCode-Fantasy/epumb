@@ -126,6 +126,17 @@ var (
 	junkFileRe   = regexp.MustCompile(`^(toc|nav|contents|icindekiler|inhalt|sommaire|indice|sumario|inhoud|copyright|kunye|impressum|colophon|title|titlepage|halftitle|ickapak)\d*$|aboutthe(author|publisher)|about_the_(author|publisher)|otherbooks|alsoby|_(cop|toc|tp|adc|ath)_`)
 	junkHeadRe   = regexp.MustCompile(`^(contents|tableofcontents|icindekiler|inhalt|inhaltsverzeichnis|sommaire|tabledesmatieres|indice|sumario|inhoud|spistresci|содержание|оглавление|copyright|kunye|impressum|colophon|titlepage|abouttheauthor|aboutthepublisher|alsoby.*|otherbooks.*|bythesameauthor|booksby.*|yazarhakkinda|yazarindiger.*|uberdenautor|aproposdelauteur|sobreelautor|sobreoautor)$`)
 	backMatterRe = regexp.MustCompile(`^(sondeyis|sonsoz|epilog|epilogue|epilogo|nachwort|postface|posfacio|afterword|ek|ekler|appendix.*|anhang.*|annexe.*|apendice.*|appendice.*|glossary|sozluk|glossar|glossaire|glosario|glossario|tesekkur|acknowledge?ments?|danksagung|remerciements|agradecimientos|agradecimentos|эпилог|послесловие|приложение|глоссарий)$`)
+
+	copyrightStrongRe = regexp.MustCompile(`all rights reserved|tum haklari saklidir|(?:turkce )?(?:yayim|yayin|telif) haklari|hicbir bicimde[^\n]*cogaltilamaz|alle rechte vorbehalten|tous droits reserves|todos los derechos reservados|tutti i diritti riservati|todos os direitos reservados|все права защищены|(?:yayinci|matbaa) sertifika no`)
+	isbnRe            = regexp.MustCompile(`\b(?:e-?isbn|isbn|issn)\b`)
+	colophonMetaRe    = regexp.MustCompile(`\b(?:first published|printed in|yayina hazirlik|sayfa duzeni|kapak tasarimi|birinci baski|\d+\.\s*baski)\b`)
+	translatorLineRe  = regexp.MustCompile(`^(?:ceviri|ceviren|turkcesi|translated by|translator|ubersetzung|traduction|traduccion|traduzione)\b`)
+
+	titlePageTokens = map[string]bool{
+		"baski": true, "basim": true, "edition": true, "kitaplar": true, "kitaplari": true,
+		"yayinlari": true, "yayinevi": true, "yayincilik": true, "yayin": true,
+		"books": true, "press": true, "publishing": true, "verlag": true, "editions": true,
+	}
 )
 
 // isLikelyCoverPage reports whether a filename or image path suggests a book cover page.

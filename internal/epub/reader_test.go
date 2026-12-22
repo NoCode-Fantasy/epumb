@@ -45,9 +45,10 @@ func TestReadNavWithSelfClosingTitle(t *testing.T) {
 		"OEBPS/nav.xhtml": `<?xml version="1.0" encoding="utf-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
 <head><title/></head>
-<body><nav epub:type="toc"><ol><li><a href="text/ch1.xhtml">Chapter One</a></li></ol></nav></body>
+<body><nav epub:type="toc"><ol><li><a href="text/ch1.xhtml">Chapter One</a><ol><li><a href="text/ch2.xhtml">Sub</a></li></ol></li></ol></nav></body>
 </html>`,
 		"OEBPS/text/ch1.xhtml": `<html><body><p>Body</p></body></html>`,
+		"OEBPS/text/ch2.xhtml": `<html><body><p>Child</p></body></html>`,
 	})
 
 	book, err := OpenBook(epubPath)
@@ -58,6 +59,9 @@ func TestReadNavWithSelfClosingTitle(t *testing.T) {
 
 	if got := book.TOC["OEBPS/text/ch1.xhtml"]; got != "Chapter One" {
 		t.Errorf("TOC[OEBPS/text/ch1.xhtml] = %q, want %q", got, "Chapter One")
+	}
+	if !book.TOCParts["OEBPS/text/ch1.xhtml"] || book.TOCParts["OEBPS/text/ch2.xhtml"] {
+		t.Errorf("unexpected TOCParts: %v", book.TOCParts)
 	}
 }
 

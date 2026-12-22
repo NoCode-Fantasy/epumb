@@ -372,3 +372,38 @@ func TestCrossFileSymbolBacklinkFootnote(t *testing.T) {
 		t.Errorf("expected cross-file symbol backlink footnote:\n%s", got)
 	}
 }
+
+func TestCalibreIndexSplitFootnotesAndDLBacklink(t *testing.T) {
+	dir := t.TempDir()
+	inPath := filepath.Join(dir, "calibre.epub")
+	outDir := filepath.Join(dir, "out")
+
+	writeTestZip(t, inPath, map[string]string{
+		"META-INF/container.xml": `<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>`,
+		"content.opf": `<package version="2.0"><metadata><dc:title>Kitap</dc:title><dc:language>tr</dc:language></metadata>
+<manifest>
+  <item id="s1" href="index_split_001.html" media-type="application/xhtml+xml"/>
+  <item id="s2" href="index_split_002.html" media-type="application/xhtml+xml"/>
+</manifest>
+<spine><itemref idref="s1"/><itemref idref="s2"/></spine></package>`,
+		"index_split_001.html": `<html><body><h2>1</h2><p>Vindication<sup class="calibre1"><a id="back_note_1" href="index_split_002.html#note_1" class="noteref">1</a></sup> tabancası.</p></body></html>`,
+		"index_split_002.html": `<html><body><h1>Notes</h1><dl id="note_1" class="footnote"><dt>[<a href="index_split_001.html#back_note_1">←1</a>]</dt><dd><p>İngilizcede intikam. (çn)</p></dd></dl></body></html>`,
+	})
+
+	report, err := Unpack(inPath, outDir, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Footnotes != 1 {
+		t.Errorf("expected 1 footnote from index_split_* book, got %d", report.Footnotes)
+	}
+	got := readTestFile(t, filepath.Join(outDir, "book.md"))
+	for _, want := range []string{"Vindication[^1] tabancası.", "[^1]: İngilizcede intikam. (çn)"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "Notes") || strings.Contains(got, "←1") {
+		t.Errorf("dangling Notes heading or [←1] backlink leaked into book.md:\n%s", got)
+	}
+}

@@ -360,7 +360,7 @@ func (u *unpacker) extractSections(docs map[string]*html.Node, coverName *string
 		}
 
 		tocLabel := u.book.TOC[filePath]
-		blocks := u.sectionHeading(ubs, tocLabel)
+		blocks := u.sectionHeading(ubs, tocLabel, u.book.TOCParts[filePath])
 
 		if reason := u.nonBookReason(filePath, tocLabel, blocks, hasSubstantialBody); reason != "" && !u.opt.KeepAll {
 			removedBlocks = append(removedBlocks, blocks...)

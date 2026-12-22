@@ -110,7 +110,7 @@ func hasAnyImage(blocks []markdown.Block) bool {
 
 // sectionHeading determines the main heading of a spine file, normalizes heading levels,
 // merges consecutive split headings, and moves the heading to the top when appropriate.
-func (u *unpacker) sectionHeading(ubs []unpackBlock, tocLabel string) []markdown.Block {
+func (u *unpacker) sectionHeading(ubs []unpackBlock, tocLabel string, isTOCPart bool) []markdown.Block {
 	lang := u.book.MetaValue("language")
 	isShortPage := textRuneCount(unpackBlocksToBlocks(ubs)) < 200
 	firstIdx := slices.IndexFunc(ubs, func(ub unpackBlock) bool { return ub.block.Kind == markdown.KindHeading })
@@ -124,7 +124,11 @@ func (u *unpacker) sectionHeading(ubs []unpackBlock, tocLabel string) []markdown
 		case ubs[i].isPart:
 			ubs[i].block.Level = 1
 			ubs[i].isPart = false
+		case isTOCPart && i == firstIdx:
+			seenH1 = seenH1 || ubs[i].block.Level == 1
+			ubs[i].block.Level = 1
 		case ubs[i].block.Level == 1 && isShortPage:
+			seenH1 = true
 		case ubs[i].block.Level <= 2:
 			seenH1 = seenH1 || ubs[i].block.Level == 1
 			if ubs[i].block.Level == 2 && seenH1 {
@@ -161,7 +165,7 @@ func (u *unpacker) sectionHeading(ubs []unpackBlock, tocLabel string) []markdown
 		switch {
 		case cand >= 0:
 			level := 2
-			if isShortPage && tocLabel != "" {
+			if (isShortPage && tocLabel != "") || isTOCPart {
 				level = 1
 			}
 			blocks[cand] = markdown.Block{
@@ -171,9 +175,13 @@ func (u *unpacker) sectionHeading(ubs []unpackBlock, tocLabel string) []markdown
 			}
 			firstIdx = cand
 		case tocLabel != "" && (textRuneCount(blocks) > 0 || hasAnyImage(blocks)):
+			level := 2
+			if isTOCPart {
+				level = 1
+			}
 			return slices.Insert(blocks, 0, markdown.Block{
 				Kind:  markdown.KindHeading,
-				Level: 2,
+				Level: level,
 				Runs:  []markdown.Run{{Kind: markdown.RunText, Text: tocLabel}},
 			})
 		default:
@@ -224,30 +232,106 @@ func (u *unpacker) nonBookReason(filePath, tocLabel string, blocks []markdown.Bl
 		return "heading"
 	}
 
-	if hasSubstantialBody || hasAnyImage(blocks) {
-		return ""
+	if tocLabel == "" && isCopyrightPage(blocks, lang, hasSubstantialBody) {
+		return "copyright"
 	}
-
-	known := map[string]bool{}
-	for _, w := range strings.Fields(u.book.MetaValue("title") + " " + strings.Join(u.book.Meta["author"], " ")) {
-		known[normalizeKey(w, lang)] = true
-	}
-	words := 0
-	for _, b := range blocks {
-		if b.Kind == markdown.KindTable || b.Kind == markdown.KindCode {
-			return ""
-		}
-		for _, w := range strings.Fields(markdown.PlainText(b.Runs)) {
-			if !known[normalizeKey(w, lang)] {
-				return ""
-			}
-			words++
-		}
-	}
-	if words > 0 && words < 20 {
+	if !hasSubstantialBody && tocLabel == "" && u.isTitlePage(blocks, lang) {
 		return "title page"
 	}
 	return ""
+}
+
+func isCopyrightPage(blocks []markdown.Block, lang string, hasSubstantialBody bool) bool {
+	var b strings.Builder
+	runes := 0
+	for _, blk := range blocks {
+		if blk.Kind == markdown.KindTable || blk.Kind == markdown.KindCode {
+			return false
+		}
+		txt := strings.TrimSpace(markdown.PlainText(blk.Runs))
+		if txt == "" {
+			continue
+		}
+		runes += utf8.RuneCountInString(txt)
+		if runes >= 2500 {
+			return false
+		}
+		b.WriteString(txt)
+		b.WriteByte('\n')
+	}
+	if runes == 0 {
+		return false
+	}
+	folded := foldDiacritics.Replace(lowerForLang(b.String(), lang))
+	if copyrightStrongRe.MatchString(folded) {
+		return true
+	}
+	hasCopy := strings.Contains(folded, "©") || strings.Contains(folded, "copyright")
+	hasISBN := isbnRe.MatchString(folded)
+	signals := 0
+	for _, hit := range []bool{hasCopy, hasISBN, colophonMetaRe.MatchString(folded)} {
+		if hit {
+			signals++
+		}
+	}
+	return signals >= 2 || (!hasSubstantialBody && runes < 600 && (hasCopy || hasISBN))
+}
+
+func (u *unpacker) isTitlePage(blocks []markdown.Block, lang string) bool {
+	coreKnown := map[string]bool{}
+	for _, key := range []string{"title", "subtitle", "author"} {
+		for _, val := range u.book.Meta[key] {
+			for _, w := range strings.Fields(val) {
+				if k := normalizeKey(w, lang); k != "" {
+					coreKnown[k] = true
+				}
+			}
+		}
+	}
+	extraKnown := map[string]bool{}
+	for _, key := range []string{"series", "publisher"} {
+		for _, val := range u.book.Meta[key] {
+			for _, w := range strings.Fields(val) {
+				if k := normalizeKey(w, lang); k != "" {
+					extraKnown[k] = true
+				}
+			}
+		}
+	}
+
+	words := 0
+	sawCore := false
+	for _, blk := range blocks {
+		if blk.Kind == markdown.KindTable || blk.Kind == markdown.KindCode {
+			return false
+		}
+		for line := range strings.SplitSeq(markdown.PlainText(blk.Runs), "\n") {
+			foldedLine := strings.TrimSpace(foldDiacritics.Replace(lowerForLang(line, lang)))
+			if foldedLine == "" {
+				continue
+			}
+			lineWords := strings.Fields(foldedLine)
+			if len(lineWords) <= 6 && translatorLineRe.MatchString(foldedLine) {
+				words += len(lineWords)
+				continue
+			}
+			for _, w := range lineWords {
+				k := normalizeKey(w, lang)
+				if k == "" {
+					continue
+				}
+				switch {
+				case coreKnown[k]:
+					sawCore = true
+				case extraKnown[k] || titlePageTokens[k] || strings.TrimLeft(k, "0123456789") == "":
+				default:
+					return false
+				}
+				words++
+			}
+		}
+	}
+	return sawCore && words > 0 && words <= 25
 }
 
 // dropEdgeBreaks removes scene breaks at section edges, adjacent to non-content blocks,
@@ -277,26 +361,34 @@ func dropEdgeBreaks[T any](items []T, blockOf func(T) markdown.Block) []T {
 	return out
 }
 
-// promoteBackMatter elevates back-matter chapters after the final H1 part to top-level H1.
+// promoteBackMatter elevates back-matter headings after the first H1 part to top-level H1,
+// while keeping child chapters nested beneath any structured back-matter H1 container.
 func promoteBackMatter(blocks []markdown.Block, lang string) {
-	lastH1 := -1
+	firstH1, lastH1 := -1, -1
 	for i, b := range blocks {
 		if b.Kind == markdown.KindHeading && b.Level == 1 {
+			if firstH1 < 0 {
+				firstH1 = i
+			}
 			lastH1 = i
 		}
 	}
-	if lastH1 < 0 {
+	if firstH1 < 0 {
 		return
 	}
 	promote := false
-	for i := lastH1 + 1; i < len(blocks); i++ {
+	for i := firstH1 + 1; i < len(blocks); i++ {
+		if blocks[i].Kind == markdown.KindHeading && blocks[i].Level == 1 {
+			promote = false
+			continue
+		}
 		if blocks[i].Kind != markdown.KindHeading || blocks[i].Level != 2 {
 			continue
 		}
 		if backMatterRe.MatchString(normalizeKey(markdown.PlainText(blocks[i].Runs), lang)) {
-			promote = true
-		}
-		if promote {
+			blocks[i].Level = 1
+			promote = i > lastH1
+		} else if promote {
 			blocks[i].Level = 1
 		}
 	}

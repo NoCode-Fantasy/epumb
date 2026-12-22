@@ -292,6 +292,7 @@ type Book struct {
 	Fonts      []string
 	Scrambled  map[string]bool   // obfuscated fonts listed in encryption.xml
 	TOC        map[string]string // zip file path -> first TOC label
+	TOCParts   map[string]bool   // zip file path -> true when TOC entry wraps child files
 	closer     io.Closer
 }
 
@@ -391,6 +392,7 @@ func newBook(zipReader *zip.Reader, closer io.Closer) (*Book, error) {
 		MediaTypes: map[string]string{},
 		Meta:       map[string][]string{},
 		TOC:        map[string]string{},
+		TOCParts:   map[string]bool{},
 		Scrambled:  map[string]bool{},
 		closer:     closer,
 	}
@@ -617,28 +619,50 @@ func (b *Book) readNav(navPath string) {
 		return
 	}
 
-	var walkLinks func(*html.Node)
-	walkLinks = func(n *html.Node) {
-		if n.Type == html.ElementNode && n.Data == "a" {
-			href := ""
-			for _, a := range n.Attr {
-				if a.Key == "href" {
-					href = strings.TrimSpace(a.Val)
-					break
+	var walkLinks func(*html.Node, string)
+	walkLinks = func(n *html.Node, parentFile string) {
+		curParent := parentFile
+		if n.Type == html.ElementNode && n.Data == "li" {
+			// Direct link of this <li> becomes the container candidate for any nested <ol>/<ul> links.
+			for c := n.FirstChild; c != nil; c = c.NextSibling {
+				if c.Type == html.ElementNode && c.Data == "a" {
+					if href := strings.TrimSpace(navHref(c)); href != "" && !strings.HasPrefix(href, "#") && !strings.Contains(href, "://") {
+						curParent, _ = Resolve(navPath, href)
+						break
+					}
 				}
 			}
+		}
+		if n.Type == html.ElementNode && n.Data == "a" {
+			href := navHref(n)
 			if href != "" && !strings.HasPrefix(href, "#") && !strings.Contains(href, "://") {
 				targetFile, _ := Resolve(navPath, href)
 				if label := nodePlainText(n); label != "" && b.TOC[targetFile] == "" {
 					b.TOC[targetFile] = label
 				}
+				if parentFile != "" && targetFile != "" && targetFile != parentFile {
+					b.TOCParts[parentFile] = true
+				}
 			}
 		}
 		for c := n.FirstChild; c != nil; c = c.NextSibling {
-			walkLinks(c)
+			if n.Type == html.ElementNode && n.Data == "li" && c.Type == html.ElementNode && c.Data == "a" {
+				walkLinks(c, parentFile)
+			} else {
+				walkLinks(c, curParent)
+			}
 		}
 	}
-	walkLinks(root)
+	walkLinks(root, "")
+}
+
+func navHref(n *html.Node) string {
+	for _, a := range n.Attr {
+		if a.Key == "href" {
+			return strings.TrimSpace(a.Val)
+		}
+	}
+	return ""
 }
 
 // nodePlainText concatenates all descendant text nodes and collapses whitespace runs.
@@ -674,15 +698,22 @@ func (b *Book) readNCX(ncxPath string) {
 		return
 	}
 
-	var walkNav func([]navPoint)
-	walkNav = func(points []navPoint) {
+	var walkNav func([]navPoint, string)
+	walkNav = func(points []navPoint, parentFile string) {
 		for _, point := range points {
 			targetFile, _ := Resolve(ncxPath, point.Src.Src)
 			if label := strings.TrimSpace(point.Label); label != "" && b.TOC[targetFile] == "" {
 				b.TOC[targetFile] = label
 			}
-			walkNav(point.Points)
+			if parentFile != "" && targetFile != "" && targetFile != parentFile {
+				b.TOCParts[parentFile] = true
+			}
+			nextParent := parentFile
+			if targetFile != "" {
+				nextParent = targetFile
+			}
+			walkNav(point.Points, nextParent)
 		}
 	}
-	walkNav(toc.Points)
+	walkNav(toc.Points, "")
 }

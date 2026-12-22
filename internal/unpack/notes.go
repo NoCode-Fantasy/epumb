@@ -19,7 +19,7 @@ import (
 
 var (
 	noteLinkTextRe = regexp.MustCompile(`^[\[(]?(\d{1,4}|\*{1,3}|†|‡)[\])]?$`)
-	backlinkMarkRe = regexp.MustCompile(`^[\[(]?(\d{1,4}|\*{1,3}|†|‡)[\]).]?$`)
+	backlinkMarkRe = regexp.MustCompile(`^[\[(]?[←↑↩^«]?(\d{1,4}|\*{1,3}|†|‡)[←↑↩^«]?[\]).]?$`)
 )
 
 type extractedNote struct {
@@ -125,7 +125,11 @@ func hasAncestor(node, ancestor *html.Node) bool {
 }
 
 func isInIndexContext(anchor *html.Node, filePath string) bool {
-	if hasClassToken(path.Base(filePath), indexClassTokens...) {
+	if hasClassToken(attr(anchor, "class"), "noteref") {
+		return false
+	}
+	base := path.Base(filePath)
+	if hasClassToken(base, indexClassTokens...) && !(hasClassToken(base, "index") && hasClassToken(base, "split")) {
 		return true
 	}
 	for cur := anchor; cur != nil; cur = cur.Parent {
@@ -357,8 +361,8 @@ func findLeadingBacklink(note *html.Node) *html.Node {
 	var marker *html.Node
 	for n := first.Parent; n != nil && n != note; n = n.Parent {
 		isLink := n.Data == "a" && strings.Contains(attr(n, "href"), "#")
-		isWrapper := n.Data == "sup" || n.Data == "span" || n.Data == "strong" || n.Data == "b"
-		if (isLink && isBacklinkText(textOf(n))) || (isWrapper && backlinkMarkRe.MatchString(textOf(n))) {
+		isWrapper := n.Data == "sup" || n.Data == "span" || n.Data == "strong" || n.Data == "b" || n.Data == "dt"
+		if (isLink && isBacklinkText(textOf(n))) || (isWrapper && backlinkMarkRe.MatchString(strings.TrimSpace(textOf(n)))) {
 			marker = n
 		}
 	}

@@ -4,7 +4,9 @@ package unpack
 import (
 	"epubmd/internal/markdown"
 	"regexp"
+	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/net/html"
@@ -280,6 +282,7 @@ func (w *walker) inline(node *html.Node, ctx walkContext, sup, sub bool, runs *[
 		sub = true
 	}
 
+	parentStyle := ctx.style
 	var id string
 	var classes []string
 	var visible bool
@@ -287,12 +290,57 @@ func (w *walker) inline(node *html.Node, ctx walkContext, sup, sub bool, runs *[
 	if !visible {
 		return
 	}
+	if node.Data == "span" && !ctx.style.float && ctx.style.size >= 1.6 && parentStyle.size < 1.6 &&
+		markdown.PlainText(*runs) == "" && isRaisedCapText(textOf(node)) {
+		sibBold, sibItalic := w.nextInlineStyle(node, ctx, parentStyle)
+		ctx.style.bold = parentStyle.bold || sibBold
+		ctx.style.italic = sibItalic
+	}
 	if w.pushAncestor(node.Data, id, classes) {
 		defer func() { w.ancestors = w.ancestors[:len(w.ancestors)-1] }()
 	}
 	for c := node.FirstChild; c != nil; c = c.NextSibling {
 		w.inline(c, ctx, sup, sub, runs)
 	}
+}
+
+// isRaisedCapText reports whether s is a single initial letter (with optional opening quote/dash)
+// used for non-floated CSS raised/drop caps.
+func isRaisedCapText(s string) bool {
+	s = strings.TrimSpace(s)
+	letters, total := 0, 0
+	for _, r := range s {
+		total++
+		switch {
+		case unicode.IsLetter(r):
+			letters++
+		case letters == 0 && unicode.IsPunct(r):
+		default:
+			return false
+		}
+	}
+	return letters == 1 && total <= 3
+}
+
+func (w *walker) nextInlineStyle(node *html.Node, ctx walkContext, parentStyle style) (bold, italic bool) {
+	for sib := node.NextSibling; sib != nil; sib = sib.NextSibling {
+		if sib.Type == html.TextNode {
+			if strings.TrimSpace(sib.Data) == "" {
+				continue
+			}
+			return parentStyle.bold, parentStyle.italic
+		}
+		if sib.Type == html.ElementNode {
+			if strings.TrimSpace(textOf(sib)) == "" {
+				continue
+			}
+			sibCtx := ctx
+			sibCtx.style = parentStyle
+			st, _, _, _, _ := w.computeStyle(sib, sibCtx)
+			return st.bold, st.italic
+		}
+	}
+	return parentStyle.bold, parentStyle.italic
 }
 
 func (w *walker) computeStyle(node *html.Node, ctx walkContext) (computed style, action string, visible bool, id string, classes []string) {
@@ -656,6 +704,11 @@ func (w *walker) walkTable(tableNode *html.Node, ctx walkContext) {
 					w.ancestors = w.ancestors[:len(w.ancestors)-1]
 				}
 				cells = append(cells, markdown.Normalize(runs))
+				if span, err := strconv.Atoi(strings.TrimSpace(attr(c, "colspan"))); err == nil && span > 1 {
+					for range min(span, 32) - 1 {
+						cells = append(cells, nil)
+					}
+				}
 			}
 		}
 		if len(cells) == 0 {

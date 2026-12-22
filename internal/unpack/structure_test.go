@@ -2,6 +2,8 @@ package unpack
 
 import (
 	"epubmd/internal/markdown"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -101,5 +103,100 @@ func TestHeadingInlineFormattingPreserved(t *testing.T) {
 	}}
 	if !hasAnyImage(tblImg) {
 		t.Error("hasAnyImage should detect images inside table cells")
+	}
+}
+
+func TestCalibreBoilerplateTOCPartsRaisedCapAndColspan(t *testing.T) {
+	dir := t.TempDir()
+	inPath := filepath.Join(dir, "cal.epub")
+	outDir := filepath.Join(dir, "out")
+	longProse := strings.Repeat("Uzun bir bölüm metni burada devam ediyor. ", 20)
+
+	writeTestZip(t, inPath, map[string]string{
+		"META-INF/container.xml": `<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>`,
+		"content.opf": `<package version="2.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+<dc:title>Sissoylu Matem Bantları</dc:title><dc:creator>Brandon Sanderson</dc:creator>
+<dc:publisher>Akılçelen Kitaplar</dc:publisher><dc:language>tr</dc:language></metadata>
+<manifest>
+  <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+  <item id="css" href="s.css" media-type="text/css"/>
+  <item id="s0" href="index_split_000.html" media-type="application/xhtml+xml"/>
+  <item id="s1" href="index_split_001.html" media-type="application/xhtml+xml"/>
+  <item id="s2" href="index_split_002.html" media-type="application/xhtml+xml"/>
+  <item id="s3" href="index_split_003.html" media-type="application/xhtml+xml"/>
+  <item id="s4" href="index_split_004.html" media-type="application/xhtml+xml"/>
+  <item id="s5" href="index_split_005.html" media-type="application/xhtml+xml"/>
+  <item id="s6" href="index_split_006.html" media-type="application/xhtml+xml"/>
+  <item id="s7" href="index_split_007.html" media-type="application/xhtml+xml"/>
+  <item id="logo" href="logo.png" media-type="image/png"/>
+  <item id="map" href="map.png" media-type="image/png"/>
+</manifest>
+<spine toc="ncx">
+  <itemref idref="s0"/><itemref idref="s1"/><itemref idref="s2"/><itemref idref="s3"/>
+  <itemref idref="s4"/><itemref idref="s5"/><itemref idref="s6"/><itemref idref="s7"/>
+</spine></package>`,
+		"toc.ncx": `<ncx><navMap>
+  <navPoint id="p1"><navLabel><text>BİRİNCİ BÖLÜM</text></navLabel><content src="index_split_003.html"/>
+    <navPoint id="c1"><navLabel><text>1</text></navLabel><content src="index_split_004.html"/></navPoint>
+  </navPoint>
+  <navPoint id="ep"><navLabel><text>SONDEYİŞ</text></navLabel><content src="index_split_005.html"/></navPoint>
+  <navPoint id="aa"><navLabel><text>ARS ARCANUM</text></navLabel><content src="index_split_006.html"/>
+    <navPoint id="aa1"><navLabel><text>ÜÇ METAL SANATI</text></navLabel><content src="index_split_007.html"/></navPoint>
+  </navPoint>
+</navMap></ncx>`,
+		"s.css":    `.big { font-size: 1.5em } .cap { font-size: 2.4em; font-weight: bold } .itcap { font-size: 2em; font-weight: bold; font-style: italic } .it { font-style: italic }`,
+		"logo.png": makePNG(t, 100, 50),
+		"map.png":  makePNG(t, 200, 200),
+		"index_split_000.html": `<html><head><link rel="stylesheet" href="s.css"/></head><body>
+<p>AKILÇELEN KİTAPLAR</p><p>Copyright © 2016 Dragonsteel</p><p>© Türkçe yayım hakları Akılçelen Kitaplar’ındır.</p><p>ISBN: 978-605-2382-97-4</p></body></html>`,
+		"index_split_001.html": `<html><head><link rel="stylesheet" href="s.css"/></head><body>
+<p><img src="logo.png" alt="Logo"/></p><p class="big">BRANDON SANDERSON</p><p>Çeviri: Eralp Ersoy</p><p>2. Baskı</p></body></html>`,
+		"index_split_002.html": `<html><body><p><img src="map.png" alt="World Map"/></p></body></html>`,
+		"index_split_003.html": `<html><body><h1>BİRİNCİ BÖLÜM</h1></body></html>`,
+		"index_split_004.html": `<html><head><link rel="stylesheet" href="s.css"/></head><body><h2>1</h2>
+<p><span class="cap">W</span><span>insting</span> ` + longProse + `</p>
+<p><span class="cap">“B</span><span>ak,” dedi.</span></p>
+<p><span class="itcap">S</span><span class="it">anırım öyle.</span></p></body></html>`,
+		"index_split_005.html": `<html><body><h1>SONDEYİŞ</h1><p>` + longProse + `</p></body></html>`,
+		"index_split_006.html": `<html><body><h1>ARS ARCANUM</h1><h2>TABLO</h2>
+<table><tr><td colspan="2">METAL</td><td>GÜÇ</td></tr><tr><td>Simge</td><td>Demir</td><td>Çeker</td></tr></table>
+<p>` + longProse + `</p></body></html>`,
+		"index_split_007.html": `<html><body><h2>ÜÇ METAL SANATI</h2><p>Detaylar.</p></body></html>`,
+	})
+
+	report, err := Unpack(inPath, outDir, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.RemovedPages) != 2 {
+		t.Errorf("expected 2 removed pages (copyright + title page), got %v", report.RemovedPages)
+	}
+	removed := readTestFile(t, filepath.Join(outDir, "removed.md"))
+	if !strings.Contains(removed, "ISBN: 978-605-2382-97-4") || !strings.Contains(removed, "Çeviri: Eralp Ersoy") {
+		t.Errorf("expected künye and inner title page in removed.md:\n%s", removed)
+	}
+
+	got := readTestFile(t, filepath.Join(outDir, "book.md"))
+	for _, want := range []string{
+		"![World Map](images/map.png)",
+		"# BİRİNCİ BÖLÜM\n",
+		"Winsting Uzun",
+		"“Bak,” dedi.",
+		"_Sanırım öyle._",
+		"\n# SONDEYİŞ\n",
+		"\n# ARS ARCANUM\n",
+		"\n### TABLO\n",
+		"| METAL |  | GÜÇ |",
+		"\n## ÜÇ METAL SANATI\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in book.md:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "BRANDON SANDERSON") || strings.Contains(got, "ISBN:") {
+		t.Errorf("boilerplate leaked into book.md:\n%s", got)
+	}
+	if _, err := os.Stat(filepath.Join(outDir, "images", "logo.png")); !os.IsNotExist(err) {
+		t.Error("logo.png from removed inner title page should not be extracted")
 	}
 }
