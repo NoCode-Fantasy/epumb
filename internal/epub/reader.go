@@ -178,6 +178,9 @@ var ImageTypes = map[string]string{
 	".gif":  "image/gif",
 	".svg":  "image/svg+xml",
 	".webp": "image/webp",
+	// shortcut: raw image/tiff pass-through (non-core EPUB 3 media type), convert via x/image/tiff if readers reject .tiff
+	".tif":  "image/tiff",
+	".tiff": "image/tiff",
 }
 
 // FontTypes maps supported EPUB font extensions to their MIME types.
@@ -195,6 +198,8 @@ var imageExtsByMIME = map[string]string{
 	"image/gif":     ".gif",
 	"image/svg+xml": ".svg",
 	"image/webp":    ".webp",
+	"image/tiff":    ".tiff",
+	"image/x-tiff":  ".tiff",
 }
 
 // normalizeMediaType lowercases a MIME type and strips parameters such as "; charset=utf-8".

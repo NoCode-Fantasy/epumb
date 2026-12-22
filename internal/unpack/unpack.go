@@ -533,6 +533,8 @@ func detectImageExt(data []byte) string {
 		return ".gif"
 	case len(data) >= 12 && bytes.HasPrefix(data, []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP")):
 		return ".webp"
+	case bytes.HasPrefix(data, []byte("II*\x00")) || bytes.HasPrefix(data, []byte("MM\x00*")):
+		return ".tiff"
 	}
 	checkSVG := bytes.TrimSpace(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")))
 	if bytes.HasPrefix(checkSVG, []byte("<?xml")) {

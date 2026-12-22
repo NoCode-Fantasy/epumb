@@ -253,11 +253,13 @@ func TestUnpackExtensionlessAndUnsupportedImagesAndImageOnlyTOC(t *testing.T) {
   <item id="c1" href="map.xhtml" media-type="application/xhtml+xml"/>
   <item id="i1" href="img001" media-type="image/jpeg"/>
   <item id="i2" href="bad.bmp" media-type="image/bmp"/>
+  <item id="i3" href="scan.tiff" media-type="image/tiff"/>
 </manifest>
 <spine><itemref idref="nav"/><itemref idref="c1"/><itemref idref="c1"/></spine></package>`,
 		"O/nav.xhtml": `<html><body><nav epub:type="toc"><ol><li><a href="map.xhtml">World Map</a></li></ol></nav></body></html>`,
-		"O/map.xhtml": `<html><body><p><img src="img001" alt="Map"/></p><p><img src="bad.bmp" alt="Bad"/></p></body></html>`,
+		"O/map.xhtml": `<html><body><p><img src="img001" alt="Map"/></p><p><img src="scan.tiff" alt="Scan"/></p><p><img src="bad.bmp" alt="Bad"/></p></body></html>`,
 		"O/img001":    "\xff\xd8\xff\xe0jpeg",
+		"O/scan.tiff": "II*\x00tiff",
 		"O/bad.bmp":   "BMbytes",
 	})
 
@@ -265,15 +267,15 @@ func TestUnpackExtensionlessAndUnsupportedImagesAndImageOnlyTOC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report.Images != 1 {
-		t.Errorf("expected 1 supported image, got %d (warnings: %v)", report.Images, report.Warnings)
+	if report.Images != 2 {
+		t.Errorf("expected 2 supported images, got %d (warnings: %v)", report.Images, report.Warnings)
 	}
 	got := readTestFile(t, filepath.Join(outDir, "book.md"))
 	if strings.Count(got, "## World Map") != 1 {
 		t.Errorf("expected image-only chapter TOC heading exactly once (deduped spine):\n%s", got)
 	}
-	if !strings.Contains(got, "![Map](images/img001.jpg)") {
-		t.Errorf("extensionless JPEG should gain .jpg from MIME type:\n%s", got)
+	if !strings.Contains(got, "![Map](images/img001.jpg)") || !strings.Contains(got, "![Scan](images/scan.tiff)") {
+		t.Errorf("expected .jpg and .tiff images in book.md:\n%s", got)
 	}
 	if strings.Contains(got, "bad.bmp") {
 		t.Errorf("unsupported .bmp image should be skipped:\n%s", got)
@@ -286,6 +288,8 @@ func TestUnpackExtensionlessAndUnsupportedImagesAndImageOnlyTOC(t *testing.T) {
 		{[]byte("\x89PNG\r\n\x1a\npng"), ".png"},
 		{[]byte("GIF89agif"), ".gif"},
 		{[]byte("RIFF1234WEBPwebp"), ".webp"},
+		{[]byte("II*\x00tiff"), ".tiff"},
+		{[]byte("MM\x00*tiff"), ".tiff"},
 		{[]byte("\xef\xbb\xbf<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"), ".svg"},
 		{[]byte("BMbytes"), ""},
 	} {

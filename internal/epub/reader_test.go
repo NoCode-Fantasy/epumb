@@ -337,7 +337,7 @@ func TestResolveAndUniqueName(t *testing.T) {
 			t.Errorf("SafeName(%q) = %q, want %q", reserved, got, "_"+reserved)
 		}
 	}
-	if ImageExtForMIME("image/jpeg; charset=binary") != ".jpg" || ImageExtForMIME("IMAGE/WEBP") != ".webp" {
+	if ImageExtForMIME("image/jpeg; charset=binary") != ".jpg" || ImageExtForMIME("IMAGE/WEBP") != ".webp" || ImageExtForMIME("image/tiff") != ".tiff" {
 		t.Errorf("ImageExtForMIME failed")
 	}
 	if !IsRTL("", "ar-EG") || IsRTL("ltr", "ar") || !IsRTL("rtl", "en") {
