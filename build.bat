@@ -1,43 +1,31 @@
 @echo off
+setlocal
 
-set version=0.2.1
+if exist dist rmdir /s /q dist
 
-REM Build: Windows AMD64
-set GOOS=windows
-set GOARCH=amd64
-set CGO_ENABLED=0
-go build -ldflags="-X main.version=%version% -s -w" -o dist/win.amd64/epumb.exe .
+set "version=0.2.1"
+set "CGO_ENABLED=0"
+set "TAR=%SystemRoot%\System32\tar.exe"
 
-REM Build: Windows ARM64
-set GOOS=windows
-set GOARCH=arm64
-set CGO_ENABLED=0
-go build -ldflags="-X main.version=%version% -s -w" -o dist/win.arm64/epumb.exe .
+call :build windows amd64 win-amd64 epumb.exe || exit /b 1
+call :build windows arm64 win-arm64 epumb.exe || exit /b 1
+call :build linux amd64 linux-amd64 epumb || exit /b 1
+call :build linux arm64 linux-arm64 epumb || exit /b 1
+call :build darwin amd64 darwin-amd64 epumb || exit /b 1
+call :build darwin arm64 darwin-arm64 epumb || exit /b 1
 
+echo All builds completed successfully.
+exit /b 0
 
+:build
+set "GOOS=%~1"
+set "GOARCH=%~2"
+set "target=%~3"
+set "bin=%~4"
+set "outdir=dist\%target%"
 
-REM Build: Linux AMD64
-set GOOS=linux
-set GOARCH=amd64
-set CGO_ENABLED=0
-go build -ldflags="-X main.version=%version% -s -w" -o dist/linux.amd64/epumb .
-
-REM Build: Linux ARM64
-set GOOS=linux
-set GOARCH=arm64
-set CGO_ENABLED=0
-go build -ldflags="-X main.version=%version% -s -w" -o dist/linux.arm64/epumb .
-
-
-
-REM Build: macOS AMD64 (Intel)
-set GOOS=darwin
-set GOARCH=amd64
-set CGO_ENABLED=0
-go build -ldflags="-X main.version=%version% -s -w" -o dist/darwin.amd64/epumb .
-
-REM Build: macOS ARM64 (Apple Silicon)
-set GOOS=darwin
-set GOARCH=arm64
-set CGO_ENABLED=0
-go build -ldflags="-X main.version=%version% -s -w" -o dist/darwin.arm64/epumb .
+echo Building %target%...
+go build -ldflags="-X main.version=%version% -s -w" -o "%outdir%\%bin%" . || exit /b 1
+"%TAR%" -a -c -f "dist\epumb-%version%-%target%.zip" -C "%outdir%" "%bin%" || exit /b 1
+rmdir /s /q "%outdir%" || exit /b 1
+exit /b 0
