@@ -1,6 +1,5 @@
 .agents/
-
-epubmd
+dist/
 
 *.exe
 *.epub
