@@ -9,6 +9,11 @@ import (
 	"unicode/utf8"
 )
 
+// ============================================================================
+// Run & Block Metrics
+// ============================================================================
+
+// hasInlineStyle reports whether runs carry formatting, code, images, or footnote refs.
 func hasInlineStyle(runs []markdown.Run) bool {
 	for _, r := range runs {
 		switch r.Kind {
@@ -92,6 +97,10 @@ func hasAnyImage(blocks []markdown.Block) bool {
 	}
 	return false
 }
+
+// ============================================================================
+// Section Headings
+// ============================================================================
 
 // sectionHeading determines the main heading of a spine file, normalizes heading levels,
 // merges consecutive split headings, and moves the heading to the top when appropriate.
@@ -188,6 +197,11 @@ func (u *unpacker) sectionHeading(ubs []unpackBlock, tocLabel string) []markdown
 	return slices.Insert(slices.Concat(blocks[:firstIdx], blocks[endIdx:]), 0, h)
 }
 
+// ============================================================================
+// Boilerplate Filtering & Break Cleanup
+// ============================================================================
+
+// nonBookReason returns a short reason if a spine page looks like front/back boilerplate.
 func (u *unpacker) nonBookReason(filePath, tocLabel string, blocks []markdown.Block, hasSubstantialBody bool) string {
 	lang := u.book.MetaValue("language")
 	base := path.Base(filePath)
@@ -230,50 +244,29 @@ func (u *unpacker) nonBookReason(filePath, tocLabel string, blocks []markdown.Bl
 	return ""
 }
 
-func dropEdgeBreaks(blocks []markdown.Block) []markdown.Block {
+// dropEdgeBreaks removes scene breaks at section edges, adjacent to non-content blocks,
+// or sandwiched between two blocks sharing the same ::: container wrapper.
+func dropEdgeBreaks[T any](items []T, blockOf func(T) markdown.Block) []T {
 	isContent := func(b markdown.Block) bool {
 		return b.Kind == markdown.KindParagraph || b.Kind == markdown.KindListItem || b.Kind == markdown.KindTable || b.Kind == markdown.KindCode
 	}
-	out := make([]markdown.Block, 0, len(blocks))
-	for i, b := range blocks {
+	out := make([]T, 0, len(items))
+	for i, item := range items {
+		b := blockOf(item)
 		if b.Kind == markdown.KindBreak {
-			if len(out) == 0 || !isContent(out[len(out)-1]) {
+			if len(out) == 0 || !isContent(blockOf(out[len(out)-1])) {
 				continue
 			}
 			next := i + 1
-			for next < len(blocks) && blocks[next].Kind == markdown.KindBreak {
+			for next < len(items) && blockOf(items[next]).Kind == markdown.KindBreak {
 				next++
 			}
-			prev := out[len(out)-1]
-			if next == len(blocks) || !isContent(blocks[next]) || (prev.Wrap != "" && prev.Wrap == blocks[next].Wrap) {
+			prev := blockOf(out[len(out)-1])
+			if next == len(items) || !isContent(blockOf(items[next])) || (prev.Wrap != "" && prev.Wrap == blockOf(items[next]).Wrap) {
 				continue
 			}
 		}
-		out = append(out, b)
-	}
-	return out
-}
-
-func dropEdgeUnpackBreaks(ubs []unpackBlock) []unpackBlock {
-	isContent := func(b markdown.Block) bool {
-		return b.Kind == markdown.KindParagraph || b.Kind == markdown.KindListItem || b.Kind == markdown.KindTable || b.Kind == markdown.KindCode
-	}
-	out := make([]unpackBlock, 0, len(ubs))
-	for i, ub := range ubs {
-		if ub.block.Kind == markdown.KindBreak {
-			if len(out) == 0 || !isContent(out[len(out)-1].block) {
-				continue
-			}
-			next := i + 1
-			for next < len(ubs) && ubs[next].block.Kind == markdown.KindBreak {
-				next++
-			}
-			prev := out[len(out)-1].block
-			if next == len(ubs) || !isContent(ubs[next].block) || (prev.Wrap != "" && prev.Wrap == ubs[next].block.Wrap) {
-				continue
-			}
-		}
-		out = append(out, ub)
+		out = append(out, item)
 	}
 	return out
 }

@@ -9,6 +9,10 @@ import (
 	"unicode/utf8"
 )
 
+// ============================================================================
+// Inline Parsing
+// ============================================================================
+
 func isWordRune(r rune) bool {
 	return unicode.IsLetter(r) || unicode.IsDigit(r)
 }
@@ -220,10 +224,16 @@ func ParseInline(src string) (runs []Run, unbalanced bool) {
 	return runs, unbalanced || italicDelim != 0 || boldDelim != 0 || style != 0
 }
 
+// ============================================================================
+// Line & Table Helpers
+// ============================================================================
+
+// hardBreak reports whether line ends with an odd number of backslashes (Markdown hard break).
 func hardBreak(line string) bool {
 	return (len(line)-len(strings.TrimRight(line, `\`)))%2 == 1
 }
 
+// joinLines joins paragraph lines with spaces, converting trailing-backslash lines into newlines.
 func joinLines(lines []string) string {
 	var b strings.Builder
 	for i, line := range lines {
@@ -241,6 +251,7 @@ func joinLines(lines []string) string {
 	return b.String()
 }
 
+// splitTableRow splits a Markdown table row on unescaped "|" outside inline backtick spans.
 func splitTableRow(line string) []string {
 	escaped := func(s string, pos int) bool {
 		n := 0
@@ -283,10 +294,12 @@ func isTableDelimiterRow(cells []string) bool {
 	return len(cells) > 0
 }
 
+// startsCodeFence matches an opening ``` fence line without inline closing backticks.
 func startsCodeFence(line string) bool {
 	return strings.HasPrefix(line, "```") && !strings.Contains(strings.TrimLeft(line, "`"), "`")
 }
 
+// startsBlockSyntax reports whether a trimmed line begins a block-level Markdown construct.
 func startsBlockSyntax(line string) bool {
 	if strings.HasPrefix(line, ":::") || startsCodeFence(line) ||
 		line == "---" || line == "* * *" || line == "***" ||
@@ -302,6 +315,10 @@ func startsBlockSyntax(line string) bool {
 	}
 	return false
 }
+
+// ============================================================================
+// Block Parser
+// ============================================================================
 
 type mdParser struct {
 	doc            Doc

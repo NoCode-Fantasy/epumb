@@ -10,6 +10,10 @@ import (
 	"strings"
 )
 
+// ============================================================================
+// Base Stylesheet & Font Discovery
+// ============================================================================
+
 const baseCSS = `body { margin: 0 0.6em; }
 p { margin: 0; text-indent: 1.3em; }
 h1, h2, h3 { text-align: center; text-indent: 0; page-break-after: avoid; }
@@ -76,6 +80,11 @@ func discoverFonts(inputFS fs.FS) ([]string, error) {
 	return out, nil
 }
 
+// ============================================================================
+// Font Family & Variant Matching
+// ============================================================================
+
+// fontFamily strips trailing style/weight suffixes to group font files by family stem.
 func fontFamily(filename string) string {
 	stem := strings.TrimRight(strings.ToLower(strings.TrimSuffix(filename, path.Ext(filename))), "-_")
 	for changed := true; changed; {
@@ -117,6 +126,7 @@ func hasItalicAbbrev(name string) bool {
 	return false
 }
 
+// fontVariant infers CSS font-weight, font-style, and preference rank (0=regular/bold, 1=other weights).
 func fontVariant(filename string) (weight, style string, rank int) {
 	base := strings.TrimSuffix(filename, path.Ext(filename))
 	stem := strings.ToLower(base)

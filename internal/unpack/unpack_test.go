@@ -1,6 +1,10 @@
 package unpack
 
 import (
+	"bytes"
+	"image"
+	"image/color"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -276,5 +280,78 @@ func TestUnpackExtensionlessAndUnsupportedImagesAndImageOnlyTOC(t *testing.T) {
 	}
 	if ext := detectImageExt([]byte("\xef\xbb\xbf<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"></svg>")); ext != ".svg" {
 		t.Errorf("BOM-prefixed SVG detectImageExt = %q, want .svg", ext)
+	}
+}
+
+func makePNG(t *testing.T, w, h int) string {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	img.Set(0, 0, color.RGBA{10, 20, 30, 255})
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.String()
+}
+
+func TestUnpackNoSmallImagesAndFontsAndSummary(t *testing.T) {
+	dir := t.TempDir()
+	inPath := filepath.Join(dir, "assets.epub")
+	outDir := filepath.Join(dir, "out")
+
+	writeTestZip(t, inPath, map[string]string{
+		"META-INF/container.xml": `<container><rootfiles><rootfile full-path="O/b.opf"/></rootfiles></container>`,
+		"META-INF/encryption.xml": `<encryption><EncryptedData>
+<EncryptionMethod Algorithm="http://www.idpf.org/2008/embedding"/>
+<CipherData><CipherReference URI="O/fonts/Locked.otf"/></CipherData>
+</EncryptedData></encryption>`,
+		"O/b.opf": `<package><metadata><title>Assets</title><language>en</language></metadata>
+<manifest>
+  <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+  <item id="small" href="ornament.png" media-type="image/png"/>
+  <item id="big" href="photo.png" media-type="image/png"/>
+  <item id="f1" href="fonts/Clear.otf" media-type="font/otf"/>
+  <item id="f2" href="fonts/Locked.otf" media-type="font/otf"/>
+</manifest>
+<spine><itemref idref="c1"/></spine></package>`,
+		"O/ch1.xhtml":        `<html><body><h2>One</h2><p><img src="ornament.png" alt="dot"/></p><p><img src="photo.png" alt="pic"/></p><p class="unknown">A</p><p class="unknown">B</p></body></html>`,
+		"O/ornament.png":     makePNG(t, 40, 40),
+		"O/photo.png":        makePNG(t, 120, 120),
+		"O/fonts/Clear.otf":  "clearfont",
+		"O/fonts/Locked.otf": "obfuscatedfont",
+	})
+
+	report, err := Unpack(inPath, outDir, Options{NoSmall: true, Fonts: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Images != 1 {
+		t.Errorf("NoSmall should keep only >80px image, got %d", report.Images)
+	}
+	if report.Fonts != 1 {
+		t.Errorf("expected 1 un-obfuscated font extracted, got %d", report.Fonts)
+	}
+	if !strings.Contains(strings.Join(report.Warnings, "\n"), "skipped obfuscated font: Locked.otf") {
+		t.Errorf("expected obfuscated font warning, got %v", report.Warnings)
+	}
+	if _, err := os.Stat(filepath.Join(outDir, "fonts", "Clear.otf")); err != nil {
+		t.Errorf("expected Clear.otf extracted: %v", err)
+	}
+
+	var summary strings.Builder
+	report.RemovedPages = []string{"copy.xhtml (filename)"}
+	report.WriteSummary(&summary)
+	for _, want := range []string{"1 images, 1 fonts", "pages moved to removed.md", "unknown", "warning:"} {
+		if !strings.Contains(summary.String(), want) {
+			t.Errorf("WriteSummary missing %q:\n%s", want, summary.String())
+		}
+	}
+
+	// isSceneBreak positive and negative checks.
+	if !isSceneBreak("* * *") || !isSceneBreak("◊") {
+		t.Error("expected ornament strings to match isSceneBreak")
+	}
+	if isSceneBreak("ooo") || isSceneBreak(strings.Repeat("*", 30)) {
+		t.Error("expected plain 'ooo' and >24-char strings not to match isSceneBreak")
 	}
 }

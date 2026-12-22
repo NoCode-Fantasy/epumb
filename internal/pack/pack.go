@@ -22,6 +22,10 @@ import (
 	"strings"
 )
 
+// ============================================================================
+// Options & Reporting
+// ============================================================================
+
 // Options configures EPUB packing behavior.
 type Options struct {
 	JPEGQuality int // 0 leaves JPEG images untouched (lossless)
@@ -51,6 +55,10 @@ func (r *Report) WriteSummary(w io.Writer) {
 	}
 }
 
+// ============================================================================
+// ZIP Writer & Input FS
+// ============================================================================
+
 // ZIP stores local time as a DOS date/time. A zero date means "1980-00-00", which is invalid and
 // shows up as garbage in some tools, so every entry gets a fixed, valid 1980-01-01 00:00 instead.
 // Setting the DOS fields directly (rather than FileHeader.Modified) keeps entries free of
@@ -68,10 +76,11 @@ func (c *byteCounter) Write(p []byte) (int, error) {
 }
 
 // bestCompressMethod selects zip.Deflate if it saves at least 2% over raw size, otherwise zip.Store.
+// Probing with BestSpeed avoids slow double-compression on already-compressed assets.
 // EPUB only allows Store and Deflate compression methods.
 func bestCompressMethod(data []byte) uint16 {
 	var compressed byteCounter
-	writer, err := flate.NewWriter(&compressed, flate.BestCompression)
+	writer, err := flate.NewWriter(&compressed, flate.BestSpeed)
 	if err != nil {
 		return zip.Store
 	}
@@ -138,6 +147,7 @@ func (e *epubWriter) writeText(name, content string) {
 	e.writeBytes(name, []byte(content), zip.Deflate)
 }
 
+// openInputFS opens either a directory or a .zip archive (enforcing zip safety limits).
 func openInputFS(inputPath string) (fs.FS, io.Closer, error) {
 	if strings.HasSuffix(strings.ToLower(inputPath), ".zip") {
 		zipReader, err := zip.OpenReader(inputPath)
@@ -175,6 +185,10 @@ func readLimited(fsys fs.FS, name string, limit int64) ([]byte, error) {
 	}
 	return data, err
 }
+
+// ============================================================================
+// Pack Pipeline
+// ============================================================================
 
 // Pack compiles a directory or .zip archive containing book.md into an EPUB 3 file.
 func Pack(inputPath, outputPath string, opt Options) (*Report, error) {
@@ -300,6 +314,10 @@ func Pack(inputPath, outputPath string, opt Options) (*Report, error) {
 	}, nil
 }
 
+// ============================================================================
+// Asset Packing & Finalization
+// ============================================================================
+
 // assetCompressMethod skips fruitless Deflate trials on already-compressed media formats.
 func assetCompressMethod(mediaType string, data []byte) uint16 {
 	switch mediaType {
@@ -310,6 +328,7 @@ func assetCompressMethod(mediaType string, data []byte) uint16 {
 	}
 }
 
+// packImages reads, optionally recompresses JPEGs, manifests, and writes all referenced images.
 func (p *packer) packImages(inputFS fs.FS, opf *opfBuilder, opt Options, coverOutName string) (coverImgID string, shrunkCount int, err error) {
 	for idx, srcPath := range p.images {
 		outName := p.names[srcPath]
@@ -343,6 +362,7 @@ func (p *packer) packImages(inputFS fs.FS, opf *opfBuilder, opt Options, coverOu
 	return coverImgID, shrunkCount, nil
 }
 
+// packFonts reads, manifests, and writes the selected body font files into OEBPS/fonts/.
 func packFonts(inputFS fs.FS, opf *opfBuilder, fontFiles []string) error {
 	for idx, fontName := range fontFiles {
 		data, err := readInputFile(inputFS, "fonts/"+fontName)
@@ -356,6 +376,7 @@ func packFonts(inputFS fs.FS, opf *opfBuilder, fontFiles []string) error {
 	return nil
 }
 
+// finalizeArchive closes the zip stream, sets mode 0644, and atomically renames into outputPath.
 func finalizeArchive(writer *epubWriter, tmpFile *os.File, outputPath string) (int64, error) {
 	if writer.err != nil {
 		return 0, writer.err

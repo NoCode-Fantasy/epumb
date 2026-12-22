@@ -16,16 +16,22 @@ import (
 	"golang.org/x/net/html"
 )
 
+// ============================================================================
+// XHTML Preprocessing
+// ============================================================================
+
 var voidTags = map[string]bool{
 	"area": true, "base": true, "br": true, "col": true, "embed": true,
 	"hr": true, "img": true, "input": true, "link": true, "meta": true,
 	"param": true, "source": true, "track": true, "wbr": true,
 }
 
+// isNameStart reports whether b can begin an ASCII XML/HTML element name.
 func isNameStart(b byte) bool {
 	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
 }
 
+// isNameChar reports whether b can continue an ASCII XML/HTML element name.
 func isNameChar(b byte) bool {
 	return isNameStart(b) || (b >= '0' && b <= '9') || b == '_' || b == ':' || b == '-'
 }
@@ -131,6 +137,10 @@ func ParseXHTML(data []byte) (*html.Node, error) {
 	return html.Parse(bytes.NewReader(expandSelfClosingXHTML(data)))
 }
 
+// ============================================================================
+// Archive Limits & Media Types
+// ============================================================================
+
 // Safety caps for untrusted archives. archive/zip fails with ErrFormat when an entry decompresses
 // past its declared UncompressedSize64, so the declared sizes are a trustworthy upper bound.
 const (
@@ -186,6 +196,7 @@ var imageExtsByMIME = map[string]string{
 	"image/webp":    ".webp",
 }
 
+// normalizeMediaType lowercases a MIME type and strips parameters such as "; charset=utf-8".
 func normalizeMediaType(raw string) string {
 	mt, _, _ := strings.Cut(raw, ";")
 	return strings.ToLower(strings.TrimSpace(mt))
@@ -214,6 +225,10 @@ func IsRTL(direction, lang string) bool {
 	return rtlLangs[primary]
 }
 
+// ============================================================================
+// Filename Sanitization
+// ============================================================================
+
 var windowsReservedNames = map[string]bool{
 	"con": true, "prn": true, "aux": true, "nul": true,
 	"com1": true, "com2": true, "com3": true, "com4": true, "com5": true,
@@ -222,6 +237,7 @@ var windowsReservedNames = map[string]bool{
 	"lpt6": true, "lpt7": true, "lpt8": true, "lpt9": true,
 }
 
+// isASCIISafeNameRune reports whether r is safe in portable archive filenames.
 func isASCIISafeNameRune(r rune) bool {
 	return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_'
 }
@@ -254,6 +270,10 @@ func UniqueName(used map[string]bool, stem, ext string) string {
 	used[strings.ToLower(name)] = true
 	return name
 }
+
+// ============================================================================
+// Book Container & OPF/TOC Reader
+// ============================================================================
 
 // Book holds the parsed metadata and file references of an opened EPUB archive.
 type Book struct {
@@ -495,8 +515,8 @@ func (b *Book) readOPF(opfPath string) (navPath, ncxPath string, err error) {
 	if dir == "" {
 		dir = strings.ToLower(strings.TrimSpace(opf.Dir))
 	}
-	if dir == "rtl" {
-		b.Meta["direction"] = []string{"rtl"}
+	if dir == "rtl" || (dir == "ltr" && IsRTL("", b.MetaValue("language"))) {
+		b.Meta["direction"] = []string{dir}
 	}
 
 	hrefByID := make(map[string]string, len(opf.Items))
@@ -607,6 +627,7 @@ func (b *Book) readNav(navPath string) {
 	walkLinks(root)
 }
 
+// nodePlainText concatenates all descendant text nodes and collapses whitespace runs.
 func nodePlainText(n *html.Node) string {
 	var buf strings.Builder
 	var collect func(*html.Node)

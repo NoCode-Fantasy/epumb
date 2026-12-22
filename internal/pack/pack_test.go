@@ -377,3 +377,77 @@ func TestPackSingleDCDateLocalizedLandmarksAndFontsFileError(t *testing.T) {
 		t.Error("expected error when fonts is a regular file")
 	}
 }
+
+func TestPackBlocksMetadataAndSummary(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src")
+	os.MkdirAll(filepath.Join(src, "images"), 0o755)
+	os.WriteFile(filepath.Join(src, "images", "pic.jpg"), generateNoiseJPEG(t), 0o644)
+
+	md := `---
+title: Blocks Book
+language:
+  - en
+  - de
+custom_meta: val
+schema:accessMode: textual
+---
+
+## One
+
+- alpha
+- beta
+
+1. first
+2. second
+
+` + "```" + `
+line <1>
+line 2
+` + "```" + `
+
+| A | B |
+| --- | --- |
+| 1 | 2 |
+
+* * *
+
+![Pic](images/pic.jpg)
+`
+	os.WriteFile(filepath.Join(src, "book.md"), []byte(md), 0o644)
+	out := filepath.Join(dir, "out.epub")
+	report, err := Pack(src, out, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	zr, err := zip.OpenReader(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zr.Close()
+
+	ch := readEntry(t, zr, "OEBPS/text/ch001.xhtml")
+	for _, want := range []string{"<ul>", "<li>alpha</li>", "<ol>", "<li>first</li>", "<pre><code>line &lt;1&gt;\nline 2</code></pre>", "<th>A</th>", "<td>1</td>", `class="break"`, `src="../images/pic.jpg"`} {
+		if !strings.Contains(ch, want) {
+			t.Errorf("missing %q in ch001.xhtml:\n%s", want, ch)
+		}
+	}
+	opf := readEntry(t, zr, "OEBPS/content.opf")
+	for _, want := range []string{"<dc:language>de</dc:language>", `<meta name="custom_meta" content="val"/>`, `<meta property="schema:accessMode">textual</meta>`} {
+		if !strings.Contains(opf, want) {
+			t.Errorf("missing %q in content.opf:\n%s", want, opf)
+		}
+	}
+
+	var summary strings.Builder
+	report.JPEGQuality = 80
+	report.RecompressedImages = 1
+	report.Warnings = []string{"sample warning"}
+	report.WriteSummary(&summary)
+	for _, want := range []string{"1 chapter files, 1 images", "1 images recompressed at quality 80", "warning: sample warning"} {
+		if !strings.Contains(summary.String(), want) {
+			t.Errorf("WriteSummary missing %q:\n%s", want, summary.String())
+		}
+	}
+}

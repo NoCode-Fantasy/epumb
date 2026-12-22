@@ -10,6 +10,10 @@ import (
 	"golang.org/x/net/html"
 )
 
+// ============================================================================
+// OPF Schema & Field Tables
+// ============================================================================
+
 type opfElem struct {
 	XMLName xml.Name
 	ID      string `xml:"id,attr"`
@@ -40,11 +44,13 @@ var ignoredMetaNames = map[string]bool{
 	"book-type": true, "primary-writing-mode": true, "sigil version": true, "generator": true,
 }
 
+// isIgnoredMetaKey reports whether a publisher meta key is layout noise or handled explicitly.
 func isIgnoredMetaKey(key string) bool {
 	k := strings.ToLower(key)
 	return ignoredMetaNames[k] || strings.HasPrefix(k, "rendition:") || strings.HasPrefix(k, "ibooks:")
 }
 
+// isValidMetaKey ensures OPF meta keys cannot inject YAML delimiters or syntax into frontmatter.
 func isValidMetaKey(key string) bool {
 	if key == "" || key == "---" || strings.HasPrefix(key, "-") || strings.HasPrefix(key, "#") ||
 		strings.HasPrefix(key, ":") || strings.HasSuffix(key, ":") {
@@ -60,6 +66,10 @@ func isValidMetaKey(key string) bool {
 	}
 	return true
 }
+
+// ============================================================================
+// Metadata Extraction
+// ============================================================================
 
 // extractMetadata populates b.Meta from the OPF <metadata> block and returns the EPUB 2 cover item ID if present.
 func (b *Book) extractMetadata(meta opfMetadata, uniqueIDAttr string) (coverItemID string) {
@@ -192,6 +202,10 @@ func (b *Book) extractMetadata(meta opfMetadata, uniqueIDAttr string) (coverItem
 	return coverItemID
 }
 
+// ============================================================================
+// HTML Description Cleanup
+// ============================================================================
+
 // cleanDescription converts HTML-formatted <dc:description> text into clean plain-text paragraphs.
 func cleanDescription(raw string) string {
 	raw = strings.TrimSpace(strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(raw))
@@ -226,6 +240,7 @@ func cleanDescription(raw string) string {
 	}
 }
 
+// collapseBlankLines trims each line and collapses consecutive blank lines to a single blank line.
 func collapseBlankLines(s string) string {
 	var out []string
 	for line := range strings.SplitSeq(s, "\n") {

@@ -11,6 +11,11 @@ import (
 	"golang.org/x/net/html"
 )
 
+// ============================================================================
+// Normalization & Token Matching
+// ============================================================================
+
+// lowerForLang lowercases s using Turkish casing rules when lang starts with "tr".
 func lowerForLang(s, lang string) string {
 	if strings.HasPrefix(strings.ToLower(lang), "tr") {
 		return strings.ToLowerSpecial(unicode.TurkishCase, s)
@@ -100,6 +105,10 @@ func hasAttrToken(node *html.Node, attrName string, targets ...string) bool {
 	return false
 }
 
+// ============================================================================
+// Multilingual Boilerplate Patterns
+// ============================================================================
+
 var (
 	noteClassTokens = []string{
 		"fn", "ftn", "note", "notes", "footnote", "footnotes",
@@ -113,12 +122,17 @@ var (
 
 // Patterns recognize common non-book boilerplate pages and back-matter headings
 // across major languages (EN, TR, DE, FR, ES, IT, PT, NL, PL, RU).
+// ============================================================================
+// Multilingual Boilerplate Patterns
+// ============================================================================
+
 var (
 	junkFileRe   = regexp.MustCompile(`^(toc|nav|contents|icindekiler|inhalt|sommaire|indice|sumario|inhoud|copyright|kunye|impressum|colophon|title|titlepage|halftitle|ickapak)\d*$|aboutthe(author|publisher)|about_the_(author|publisher)|otherbooks|alsoby|_(cop|toc|tp|adc|ath)_`)
 	junkHeadRe   = regexp.MustCompile(`^(contents|tableofcontents|icindekiler|inhalt|inhaltsverzeichnis|sommaire|tabledesmatieres|indice|sumario|inhoud|spistresci|содержание|оглавление|copyright|kunye|impressum|colophon|titlepage|abouttheauthor|aboutthepublisher|alsoby.*|otherbooks.*|bythesameauthor|booksby.*|yazarhakkinda|yazarindiger.*|uberdenautor|aproposdelauteur|sobreelautor|sobreoautor)$`)
 	backMatterRe = regexp.MustCompile(`^(sondeyis|sonsoz|epilog|epilogue|epilogo|nachwort|postface|posfacio|afterword|ek|ekler|appendix.*|anhang.*|annexe.*|apendice.*|appendice.*|glossary|sozluk|glossar|glossaire|glosario|glossario|tesekkur|acknowledge?ments?|danksagung|remerciements|agradecimientos|agradecimentos|эпилог|послесловие|приложение|глоссарий)$`)
 )
 
+// isLikelyCoverPage reports whether a filename or image path suggests a book cover page.
 func isLikelyCoverPage(filePath, imgSrc string) bool {
 	for _, s := range []string{strings.ToLower(path.Base(filePath)), strings.ToLower(path.Base(imgSrc))} {
 		if strings.Contains(s, "cover") || strings.Contains(s, "kapak") || strings.Contains(s, "titlepage") {

@@ -123,4 +123,22 @@ func TestJPEGMetaHandlesFFFillBytes(t *testing.T) {
 	if exifRotated(badTIFF) {
 		t.Error("invalid TIFF magic should return false")
 	}
+
+	// Big-endian ("MM") EXIF Orientation = 3 (180 deg) must be detected as rotated.
+	mmTIFF := make([]byte, 22)
+	copy(mmTIFF[0:4], []byte{'M', 'M', 0x00, 0x2a})
+	binary.BigEndian.PutUint32(mmTIFF[4:8], 8)
+	binary.BigEndian.PutUint16(mmTIFF[8:10], 1)
+	binary.BigEndian.PutUint16(mmTIFF[10:12], 0x0112)
+	binary.BigEndian.PutUint16(mmTIFF[12:14], 3)
+	binary.BigEndian.PutUint32(mmTIFF[14:18], 1)
+	binary.BigEndian.PutUint16(mmTIFF[18:20], 3)
+	if !exifRotated(mmTIFF) {
+		t.Error("big-endian EXIF orientation 3 should be detected as rotated")
+	}
+	// Orientation = 1 (normal) is not rotated.
+	binary.BigEndian.PutUint16(mmTIFF[18:20], 1)
+	if exifRotated(mmTIFF) {
+		t.Error("EXIF orientation 1 must not be treated as rotated")
+	}
 }

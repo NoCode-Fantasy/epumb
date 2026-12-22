@@ -1,124 +1,171 @@
-# epumb (epubmd)
+# epumb (`epubmd`)
 
-**EPUB → clean Markdown archive → clean EPUB 3.**
+EPUB 2/3 -> editable Markdown archive (`book.md` + `images/`) -> reproducible EPUB 3.
 
-`epumb` is a focused, single-purpose CLI tool that strips messy publisher HTML/CSS from any valid, DRM-free EPUB into a human-editable Markdown archive (`book.md` + `images/`), then compiles it back into a clean, reproducible EPUB 3 file.
-
-
-## Installation
-
-Requires **Go 1.26+**. The only external dependency is `golang.org/x/net/html`.
-
-```sh
-go test -race ./...
-go build -ldflags="-s -w" .
-```
-
-
-## Workflow
-
-```sh
-# 1. Unpack an EPUB into a working folder (book.md, images/, removed.md)
-./epubmd unpack book.epub workdir
-
-# 2. Review and edit workdir/book.md (and inspect removed.md if needed)
-
-# 3. Pack the folder back into a clean EPUB 3
-./epubmd pack workdir book.clean.epub
-
-# Alternatively, pack directly from a .zip archive containing book.md and images/
-cd workdir && zip -r ../book.zip book.md images
-./epubmd pack book.zip book.clean.epub
-```
-
-### `unpack` options
-
-| Option | Description |
-|---|---|
-| `-map class=action,...` | Assign meaning to custom CSS classes: `break`, `quote`, `epigraph`, `center`, `right`, `plain`, `h1`, `h2`, `h3`, `drop` |
-| `-keep-all` | Keep pages normally filtered out as boilerplate (TOC, copyright, title pages, author bios) in `book.md` |
-| `-no-small-images` | Skip small decorative images (height ≤ 80 px) |
-| `-fonts` | Extract un-obfuscated embedded fonts into `fonts/` |
-
-- `unpack` prints any CSS classes without stylesheet rules alongside a short text sample to help you decide `-map` overrides.
-- It refuses to overwrite an existing `book.md` so manual edits are never lost.
-- Filtered boilerplate pages are saved to `removed.md` for review.
-
-### `pack` options
-
-| Option | Description |
-|---|---|
-| `-jpeg-quality N` | Recompress JPEG images at quality `N` (`1`–`95`, **lossy**; `75`–`85` is a reasonable range). Default: untouched |
-
-- **Reproducible builds:** Set `SOURCE_DATE_EPOCH` to produce byte-for-byte identical EPUB output for identical input.
-- **Safe JPEG optimization:** `-jpeg-quality` preserves embedded ICC color profiles, skips CMYK, EXIF-rotated, and >50 MP images, and keeps the original file unless recompression saves at least 10%.
-
-
-## Generated EPUB 3 Layout
+Single-binary Go CLI with one external dependency (`golang.org/x/net/html`). Strips messy publisher HTML/CSS while preserving structure, inline formatting, metadata, footnotes, tables, lists, code, images, fonts, and RTL reading direction.
 
 ```text
-mimetype                  # stored uncompressed as the first zip entry (no extra fields)
-META-INF/container.xml
-OEBPS/content.opf         # EPUB 3.0 package, DC/EPUB3/a11y/Calibre metadata, RTL PPD
-OEBPS/toc.ncx             # EPUB 2 NCX compatibility (dtb:depth 1 or 2)
-OEBPS/text/               # cover.xhtml (if set), toc.xhtml (TOC + landmarks), ch001.xhtml, ...
-OEBPS/styles/style.css
-OEBPS/images/
-OEBPS/fonts/              # included only if fonts exist in fonts/
+UNPACK:
+book.epub ──► 
+internal/epub ──► 
+internal/unpack ──► 
+workdir/
+├── book.md
+├── images/
+├── fonts/       (optional: -fonts)
+└── removed.md   (filtered boilerplate)
+
+PACK:
+workdir/ (or .zip) ──► 
+internal/markdown ──► 
+internal/pack ──► 
+book.clean.epub (EPUB 3 + NCX)
 ```
 
-- Includes EPUB 3 `<nav epub:type="toc" role="doc-toc">`, `<nav epub:type="landmarks">`, and ARIA `doc-noteref` / `doc-footnote` roles.
-- Supports **RTL** reading direction via `direction: rtl` in frontmatter, `page-progression-direction="rtl"` / `dir="rtl"` in input EPUBs, or auto-detection for Arabic (`ar`), Hebrew (`he`), Persian (`fa`), Urdu (`ur`), etc. Explicit `direction: ltr` overrides auto-detection.
-- Preserves inline formatting (`_italic_`, `**bold**`, `` `code` ``, `<u>`, `<sup>`, `<sub>`, and footnote refs) inside headings.
+---
 
+## Build & Test
 
-## Markdown Format
+Requires **Go 1.26+**.
+
+```sh
+go build -ldflags="-s -w" .
+go vet ./...
+go test -race -cover ./...
+
+# Fuzz targets
+go test -fuzz=FuzzParseMD ./internal/markdown
+go test -fuzz=FuzzOpenBook ./internal/epub
+go test -fuzz=FuzzUnpack ./internal/unpack
+```
+
+---
+
+## CLI Usage
+
+```sh
+epubmd unpack [options] book.epub [output_dir]        # default: <stem> (or <name>_md if extensionless)
+epubmd pack   [options] dir|archive.zip [output.epub] # default: <abs_input>.clean.epub
+epubmd version
+```
+
+Flags may appear before or after positional arguments (`parseArgs` continues parsing past paths).
+
+### `unpack` flags
+
+| Flag | Default | Behavior |
+|---|---|---|
+| `-map class=action,...` | none | Override CSS class semantics: `break`, `quote`, `epigraph`, `center`, `right`, `plain`, `h1`, `h2`, `h3`, `drop` |
+| `-keep-all` | `false` | Keep boilerplate pages (TOC, copyright, title page, author bio) in `book.md` instead of `removed.md` |
+| `-no-small-images` | `false` | Skip decorative images with height <= 80 px |
+| `-fonts` | `false` | Extract un-obfuscated embedded fonts to `fonts/` |
+
+### `pack` flags
+
+| Flag | Default | Behavior |
+|---|---|---|
+| `-jpeg-quality N` | `0` (off) | Lossy JPEG recompression (`1`-`95`; `75`-`85` recommended) |
+
+Environment:
+- `SOURCE_DATE_EPOCH`: Unix timestamp written to `dcterms:modified` for byte-for-byte reproducible EPUB output.
+
+---
+
+## `book.md` Format
 
 | Syntax | Meaning |
 |---|---|
-| `---` (top of file) | YAML frontmatter: `title`, `subtitle`, `author`, `contributor`, `language`, `direction`, `series`, `series_index`, `publisher`, `date`, `identifier`, `identifiers`, `rights`, `source`, `tags`, `description`, `cover`, plus preserved `schema:*`, `a11y:*`, and custom metadata |
-| `# Heading` | Part heading (and promoted back matter such as Epilogue / Appendix) |
-| `## Heading` | Chapter heading (starts a new XHTML file) |
-| `### Heading` | Subheading |
+| Leading `---` ... `---` | YAML frontmatter: `title`, `subtitle`, `author`, `contributor`, `language`, `direction`, `series`, `series_index`, `publisher`, `date`, `identifier`, `identifiers`, `rights`, `source`, `type`, `format`, `relation`, `coverage`, `tags`, `description`, `cover`, plus preserved `schema:*`, `a11y:*`, `dcterms:*`, `calibre:*`, etc. |
+| `#` / `##` / `###` | Part (new file) / Chapter (new file) / Subheading (in-page). Inline formatting preserved. |
 | Blank line | Paragraph break |
-| Trailing `\` | Hard line break inside a paragraph (`<br/>`) |
-| `_italic_`, `**bold**` / `__bold__` | Italic and bold inline formatting (preserved in headings too) |
-| `` `code` `` | Inline code (`<code>`) |
-| `<u>`, `<sup>`, `<sub>` | Underline, superscript, and subscript |
+| Trailing `\` | Hard line break (`<br/>`) |
+| `_italic_`, `**bold**` / `__bold__` | Italic / bold (`*italic*` emitted intraword so `snake_case` stays intact) |
+| `` `code` `` | Inline code (multi-backtick fences supported) |
+| `<u>`, `<sup>`, `<sub>` | Underline, superscript, subscript |
 | `* * *` | Scene break |
-| `---` (in body) | Explicit page / chapter file split |
-| `::: epigraph` ... `:::` | Fenced block container (also supports `quote`, `center`, `right`) |
-| ```` ``` ```` ... ```` ``` ```` | Preformatted / code block (`<pre><code>`) |
-| `![alt](images/x.jpg)` | Image with optional `alt` text (standalone or inline) |
-| `text[^1]` and `[^1]: note` | Footnote reference and definition (supports multi-line, inline formatting, images, code, and flattened tables) |
-| `- item` / `1. item` | Unordered (`<ul>`) and ordered (`<ol>`) list items |
-| `\| a \| b \|` | Table row (supports GFM `\| --- \|` header rows, escaped `\|`, and code spans with `\|`) |
+| `---` (in body) | Explicit XHTML file split |
+| `::: epigraph` ... `:::` | Fenced container (`epigraph`, `quote`, `center`, `right`) |
+| ```` ``` ```` ... ```` ``` ```` | Fenced code block (`<pre><code>`) |
+| `![alt](images/x.jpg)` | Image (standalone block or inline) |
+| `text[^1]` and `[^1]: note` | Footnote ref & definition (supports multi-line indented continuation, inline styles, images, code, flattened tables) |
+| `- item` / `1. item` | Unordered (`<ul>`) / ordered (`<ol>`) flat lists |
+| `\| a \| b \|` | Table row (`\| --- \|` marks header row; supports escaped `\|` and pipes inside `` `code` ``) |
 
+---
 
-## Supported vs. Intentionally Out of Scope
-
-| Supported (verified by tests) | Intentionally Out of Scope |
-|---|---|
-| Valid DRM-free EPUB 2/3 → Markdown → EPUB 3 | DRM-encrypted EPUBs (rejected) |
-| LTR and RTL (Arabic, Hebrew, Persian, Urdu, etc.) | Obfuscated fonts (skipped during extraction) |
-| Full DC, EPUB 3, Calibre, `schema:*`, `a11y:*` metadata | Publisher custom CSS, fixed-layout, JS, audio/video, MathML |
-| 2-level TOC (`#` Part, `##` Chapter) + `###` subheadings | TOC deeper than 2 levels (`###` stays in-page) |
-| Safe footnote detection (no text loss on indexes/cross-refs) | Non-footnote internal hyperlinks (text kept, `href` dropped) |
-| Inline formatting in paragraphs, lists, tables, notes, headings | Inline `<span lang="...">` attributes (book-level languages preserved) |
-| Flat ordered/unordered lists, tables, code blocks, containers | Nested lists (flattened on unpack) |
-| Images, cover, optional lossy JPEG recompression, fonts | Dedicated `<figure>`/`<figcaption>` syntax (kept losslessly as image + paragraph) |
-| Landmarks, ARIA roles, reproducible builds | External Java `epubcheck` runner (strict Go EPUB 3 validator runs in tests) |
-
-
-## Project Structure
+## Output EPUB 3 Layout
 
 ```text
-.
-├── main.go                 # CLI entrypoint and flag parsing
-├── epubmd_test.go          # End-to-end round-trip tests and strict EPUB 3 validator
-└── internal/
-    ├── epub/               # EPUB container reader, DRM check, metadata, XHTML expander, nav/NCX TOC
-    ├── markdown/           # Explicit RunKind/Style/Block model, frontmatter, parser, writer
-    ├── unpack/             # EPUB -> Markdown pipeline (CSS, DOM walker, notes, structure, lang)
-    └── pack/               # Markdown -> EPUB 3 compiler, compression, and JPEG optimizer
+mimetype                  # first entry, Store (uncompressed), no extra fields, fixed 1980-01-01 DOS date
+META-INF/container.xml
+OEBPS/content.opf         # EPUB 3.0 package, DC/EPUB3/a11y/Calibre metadata, optional PPD="rtl"
+OEBPS/toc.ncx             # EPUB 2 NCX compatibility (dtb:depth 1 or 2)
+OEBPS/text/
+  cover.xhtml             # only if cover is set
+  toc.xhtml               # <nav epub:type="toc" role="doc-toc"> + <nav epub:type="landmarks">
+  ch001.xhtml, ...        # split at #, ##, and body ---
+OEBPS/styles/style.css    # optional @font-face rules + minimal base CSS
+OEBPS/images/
+OEBPS/fonts/              # only if fonts/ exists and contains valid body fonts
 ```
+
+---
+
+## Codebase Map
+
+```text
+main.go                      CLI entrypoint, flag parsing, subcommand dispatch
+epubmd_test.go               End-to-end round-trip tests + strict EPUB 3 validator
+
+internal/epub/
+  reader.go                  Container/OPF/nav/NCX reader, DRM check, XHTML expander, limits, SafeName/UniqueName
+  metadata.go                OPF Dublin Core, EPUB 3, Calibre extraction + HTML description cleanup
+
+internal/markdown/
+  model.go                   Doc/Block/Run AST, RunKind/Style bitmask, zero-alloc Normalize/collapseSpaces
+  frontmatter.go             Meta map + YAML subset serializer/parser (blocks, lists, quotes, key validation)
+  parse.go                   Inline & block parser (containers, fences, lists, tables, footnotes, warnings)
+  write.go                   Round-trip-safe Markdown serializer with escaping & block-start guards
+
+internal/unpack/
+  unpack.go                  Unpack pipeline, per-file CSS loading, image/note filtering, atomic writeOutput
+  css.go                     Comment/at-rule preprocessor, simple/compound/ID/descendant/child rule engine
+  walk.go                    DOM walker with push/pop ancestor stack, headings, lists, tables, <pre>
+  notes.go                   Footnote detection (explicit + backlink/token heuristics) & pure extraction
+  structure.go               Heading normalization, boilerplate detection, generic dropEdgeBreaks, back-matter
+  lang.go                    Turkish/Latin diacritic folding, token matchers, multilingual regexes
+
+internal/pack/
+  pack.go                    Pack pipeline, EPUB ZIP writer (Store/Deflate), input FS & limits, atomic rename
+  manifest.go                Localized nav labels, EPUB 3 nav/landmarks, NCX, OPF builder
+  render.go                  Chapter splitter, inline/block XHTML renderer, footnote aside emission
+  fonts.go                   Base CSS, font discovery, body family/variant selection, @font-face emitter
+  jpeg.go                    Optional lossy JPEG recompression with ICC preservation & EXIF orientation guard
+```
+
+---
+
+## Key Design Decisions & Invariants
+
+- **Data safety first:** `unpack` refuses to overwrite an existing `book.md`, extracts only images reachable from kept prose/footnotes, and writes `book.md` last via `.tmp` + rename. `pack` writes to a temp file in the destination dir and atomically renames on success.
+- **XHTML before HTML5 parsing:** `epub.ParseXHTML` expands non-void self-closing tags (`<title/>`, `<a id="x"/>`) while ignoring comments, CDATA, and quoted attributes before passing bytes to `golang.org/x/net/html`.
+- **No silent text loss on links:** Non-footnote internal links (indexes, cross-refs, mid-paragraph anchors, >3000-char blocks) are never treated as footnotes. Footnote bodies are extracted without mutating the DOM.
+- **Direction preservation:** Explicit `page-progression-direction` / `dir` on the OPF is preserved—including `direction: ltr` overrides on RTL-language (`ar`, `he`, `fa`, `ur`, ...) books. Normal LTR-language books omit `direction` to keep frontmatter clean.
+- **Per-file CSS scoping:** When spine documents link stylesheets via `<link>`, each document gets only its own linked CSS + inline `<style>` rules. Otherwise all manifest CSS is loaded per document.
+- **Safe JPEG optimization:** `-jpeg-quality` preserves APP2 `ICC_PROFILE` segments, skips CMYK, >50 MP, and EXIF-rotated (both `II` and `MM` byte orders) images, and keeps the original unless output shrinks by >= 10%.
+- **Resource caps:** `MaxFileSize = 64 MiB`, `MaxTotalSize = 1 GiB`, `MaxEntries = 20000`, `maxSpineBytes = 256 MiB`, checked before decompression/parsing.
+- **Fast hot paths:** `Normalize` (`collapseSpaces`) and `EscapeText` avoid allocations on clean strings; `walker.ancestors` uses a push/pop stack only when descendant CSS rules exist; `bestCompressMethod` probes with `flate.BestSpeed` before `BestCompression`.
+
+---
+
+## Supported vs. Out of Scope
+
+| Supported | Intentionally Out of Scope |
+|---|---|
+| DRM-free EPUB 2/3 -> Markdown -> EPUB 3 | DRM-encrypted EPUBs (rejected) |
+| LTR and RTL + explicit LTR-on-RTL override | Obfuscated fonts (IDPF/Adobe allowed, skipped on extract) |
+| DC, EPUB 3, Calibre, `schema:*`, `a11y:*` metadata | Publisher custom CSS, fixed-layout, JS, audio/video, MathML |
+| 2-level TOC (`#`, `##`) + in-page `###` | TOC deeper than 2 levels |
+| Footnotes, flat lists, tables, code, containers | Nested lists (flattened on unpack), arbitrary internal hyperlinks |
+| Images, cover, optional JPEG recompression, fonts | `<figure>`/`<figcaption>` syntax (kept as image + paragraph) |
+| Landmarks, ARIA roles, reproducible builds | External Java `epubcheck` runner (Go validator runs in tests) |

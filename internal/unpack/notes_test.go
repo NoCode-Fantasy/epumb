@@ -343,3 +343,29 @@ func TestFootnotePreservesLineBreaks(t *testing.T) {
 		t.Errorf("footnote <br/> should be preserved as hard break:\n%s", got)
 	}
 }
+
+func TestCrossFileSymbolBacklinkFootnote(t *testing.T) {
+	dir := t.TempDir()
+	inPath := filepath.Join(dir, "sym_note.epub")
+	outDir := filepath.Join(dir, "out")
+
+	writeTestZip(t, inPath, map[string]string{
+		"META-INF/container.xml": `<container><rootfiles><rootfile full-path="O/b.opf"/></rootfiles></container>`,
+		"O/b.opf": `<package version="3.0"><metadata><title>Book</title><language>en</language></metadata>
+<manifest>
+  <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+  <item id="en" href="appendix.xhtml" media-type="application/xhtml+xml"/>
+</manifest>
+<spine><itemref idref="c1"/><itemref idref="en"/></spine></package>`,
+		"O/ch1.xhtml":      `<html><body><h2>Chapter 1</h2><p>Body<a href="appendix.xhtml#x1">1</a>.</p></body></html>`,
+		"O/appendix.xhtml": `<html><body><p id="x1"><a href="ch1.xhtml#top">↑</a> Symbol backlink note.</p></body></html>`,
+	})
+
+	if _, err := Unpack(inPath, outDir, Options{}); err != nil {
+		t.Fatal(err)
+	}
+	got := readTestFile(t, filepath.Join(outDir, "book.md"))
+	if !strings.Contains(got, "[^1]: Symbol backlink note.") {
+		t.Errorf("expected cross-file symbol backlink footnote:\n%s", got)
+	}
+}

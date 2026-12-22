@@ -9,6 +9,10 @@ import (
 	"strings"
 )
 
+// ============================================================================
+// Meta Helpers
+// ============================================================================
+
 // Meta stores frontmatter metadata as key -> one or more values.
 type Meta map[string][]string
 
@@ -77,6 +81,7 @@ func Unquote(s string) string {
 	return s
 }
 
+// isSafeFrontmatterKey rejects keys that could corrupt YAML framing or inject syntax.
 func isSafeFrontmatterKey(key string) bool {
 	if key == "" || key == "---" || strings.HasPrefix(key, "-") || strings.HasPrefix(key, "#") ||
 		strings.ContainsAny(key, " \t\r\n") || strings.Contains(key, ": ") || strings.HasSuffix(key, ":") {
@@ -84,6 +89,10 @@ func isSafeFrontmatterKey(key string) bool {
 	}
 	return true
 }
+
+// ============================================================================
+// YAML Serialization
+// ============================================================================
 
 // WriteFrontmatter serializes meta into a YAML frontmatter block delimited by "---".
 func WriteFrontmatter(b *strings.Builder, meta Meta) {
@@ -133,6 +142,11 @@ func WriteFrontmatter(b *strings.Builder, meta Meta) {
 	b.WriteString("---\n\n")
 }
 
+// ============================================================================
+// YAML Parsing
+// ============================================================================
+
+// splitMetaLine splits a "key: value" or "key:" line while preserving colons inside keys (e.g. "a11y:certifiedBy").
 func splitMetaLine(line string) (key, val string, ok bool) {
 	if idx := strings.Index(line, ": "); idx >= 0 {
 		return strings.TrimSpace(line[:idx]), strings.TrimSpace(line[idx+2:]), true
@@ -190,6 +204,7 @@ func parseFrontmatter(lines []string) (meta Meta, next int, closed bool) {
 	return meta, i + 1, i < len(lines)
 }
 
+// parseBlockScalar reads an indented literal (|) or folded (>) YAML scalar starting at line i.
 func parseBlockScalar(lines []string, i int, folded bool) (string, int) {
 	var raw []string
 	indent := -1
@@ -230,6 +245,7 @@ func parseBlockScalar(lines []string, i int, folded bool) (string, int) {
 	return out.String(), i
 }
 
+// parseInlineList parses comma-separated items inside a YAML flow sequence "[...]".
 func parseInlineList(inner string) []string {
 	var items []string
 	var cur strings.Builder

@@ -10,6 +10,10 @@ import (
 	"strings"
 )
 
+// ============================================================================
+// Stylesheet Types
+// ============================================================================
+
 type declarations map[string]string
 
 // ancestor records an enclosing HTML element's tag, id, and classes for descendant CSS selector matching.
@@ -60,32 +64,37 @@ var (
 	classRe      = regexp.MustCompile(`\.([A-Za-z_][\w-]*)`)
 )
 
+// ============================================================================
+// CSS Preprocessing
+// ============================================================================
+
+// skipCSSString advances past a single- or double-quoted CSS string starting at s[i],
+// respecting backslash escapes.
+func skipCSSString(s string, i int) int {
+	quote := s[i]
+	for i++; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			i++
+			continue
+		}
+		if s[i] == quote {
+			return i + 1
+		}
+	}
+	return len(s)
+}
+
 func stripCSSComments(css string) string {
 	var b strings.Builder
 	b.Grow(len(css))
-	var quote byte
 	for i := 0; i < len(css); {
-		ch := css[i]
-		if quote != 0 {
-			b.WriteByte(ch)
-			if ch == '\\' && i+1 < len(css) {
-				b.WriteByte(css[i+1])
-				i += 2
-				continue
-			}
-			if ch == quote {
-				quote = 0
-			}
-			i++
+		if css[i] == '"' || css[i] == '\'' {
+			end := skipCSSString(css, i)
+			b.WriteString(css[i:end])
+			i = end
 			continue
 		}
-		if ch == '"' || ch == '\'' {
-			quote = ch
-			b.WriteByte(ch)
-			i++
-			continue
-		}
-		if ch == '/' && i+1 < len(css) && css[i+1] == '*' {
+		if css[i] == '/' && i+1 < len(css) && css[i+1] == '*' {
 			end := strings.Index(css[i+2:], "*/")
 			if end < 0 {
 				break
@@ -93,7 +102,7 @@ func stripCSSComments(css string) string {
 			i += 2 + end + 2
 			continue
 		}
-		b.WriteByte(ch)
+		b.WriteByte(css[i])
 		i++
 	}
 	return b.String()
@@ -101,22 +110,13 @@ func stripCSSComments(css string) string {
 
 func findMatchingBrace(s string, open int) int {
 	depth := 0
-	var quote byte
-	for i := open; i < len(s); i++ {
+	for i := open; i < len(s); {
 		ch := s[i]
-		if quote != 0 {
-			if ch == '\\' && i+1 < len(s) {
-				i++
-				continue
-			}
-			if ch == quote {
-				quote = 0
-			}
+		if ch == '"' || ch == '\'' {
+			i = skipCSSString(s, i)
 			continue
 		}
 		switch ch {
-		case '"', '\'':
-			quote = ch
 		case '{':
 			depth++
 		case '}':
@@ -125,10 +125,12 @@ func findMatchingBrace(s string, open int) int {
 				return i
 			}
 		}
+		i++
 	}
 	return -1
 }
 
+// shouldUnwrapAtRule reports whether an @supports or @media block applies to screen e-readers.
 func shouldUnwrapAtRule(header string) bool {
 	h := strings.ToLower(strings.TrimSpace(header))
 	if strings.HasPrefix(h, "@supports") {
@@ -178,26 +180,12 @@ func preprocessCSS(css string) string {
 			continue
 		}
 		j := i
-		var quote byte
 		for j < len(s) {
-			ch := s[j]
-			if quote != 0 {
-				if ch == '\\' && j+1 < len(s) {
-					j += 2
-					continue
-				}
-				if ch == quote {
-					quote = 0
-				}
-				j++
+			if s[j] == '"' || s[j] == '\'' {
+				j = skipCSSString(s, j)
 				continue
 			}
-			if ch == '"' || ch == '\'' {
-				quote = ch
-				j++
-				continue
-			}
-			if ch == '{' || ch == ';' {
+			if s[j] == '{' || s[j] == ';' {
 				break
 			}
 			j++
@@ -223,6 +211,11 @@ func preprocessCSS(css string) string {
 	return out.String()
 }
 
+// ============================================================================
+// Selector & Declaration Parsing
+// ============================================================================
+
+// parseFontShorthand extracts style, weight, size, and monospace family from a CSS font shorthand value.
 func parseFontShorthand(val string, res declarations) {
 	// Parse style/weight before the size token and family keywords only after it,
 	// so quoted family names like "Italic Serif" do not set font-style: italic.
@@ -277,6 +270,7 @@ func parseDeclarations(raw string) declarations {
 	return res
 }
 
+// parseSelectorChain parses a descendant/child chain of simple/compound selectors and returns its specificity.
 func parseSelectorChain(sel string) ([]selPart, int, bool) {
 	tokens := strings.Fields(strings.ReplaceAll(sel, ">", " > "))
 	var parts []selPart
@@ -319,6 +313,7 @@ func parseSelectorChain(sel string) ([]selPart, int, bool) {
 	return parts, spec, len(parts) > 0 && !direct
 }
 
+// ruleLookupKey chooses the most selective map key (#id, .firstClass, or tag) for indexing simple rules.
 func ruleLookupKey(p selPart) string {
 	if p.id != "" {
 		return "#" + p.id
@@ -420,6 +415,10 @@ func matchesChain(parts []selPart, ancestors []ancestor, tag, id string, classes
 	return true
 }
 
+// ============================================================================
+// Style Computation
+// ============================================================================
+
 // style represents the computed formatting of an element.
 type style struct {
 	italic, bold, underline, code bool
@@ -459,6 +458,7 @@ func parseLength(val string) float64 {
 	return 0
 }
 
+// hasInsetMargins reports whether both horizontal margins are at least ~0.9em (e.g. blockquotes/epigraphs).
 func hasInsetMargins(merged declarations) bool {
 	left, right := merged["margin-left"], merged["margin-right"]
 	if f := strings.Fields(merged["margin"]); len(f) > 0 {

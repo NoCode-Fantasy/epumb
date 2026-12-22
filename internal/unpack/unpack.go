@@ -23,6 +23,10 @@ import (
 	"golang.org/x/net/html"
 )
 
+// ============================================================================
+// Options & Reporting
+// ============================================================================
+
 // Options configures EPUB unpacking behavior.
 type Options struct {
 	Map     map[string]string
@@ -78,6 +82,10 @@ func (r *Report) WriteSummary(w io.Writer) {
 		fmt.Fprintln(w, "warning:", msg)
 	}
 }
+
+// ============================================================================
+// Unpack Pipeline
+// ============================================================================
 
 type classStat struct {
 	count  int
@@ -338,7 +346,7 @@ func (u *unpacker) extractSections(docs map[string]*html.Node, coverName *string
 		ubs := slices.DeleteFunc(w.blocks, func(ub unpackBlock) bool {
 			return *coverName != "" && ub.block.Kind == markdown.KindImage && ub.block.Src == *coverName
 		})
-		ubs = dropEdgeUnpackBreaks(ubs)
+		ubs = dropEdgeBreaks(ubs, func(ub unpackBlock) markdown.Block { return ub.block })
 		if len(ubs) == 0 {
 			continue
 		}
@@ -363,11 +371,15 @@ func (u *unpacker) extractSections(docs map[string]*html.Node, coverName *string
 			mainBlocks = append(mainBlocks, markdown.Block{Kind: markdown.KindPage})
 		}
 		prevWasShort = isShort
-		mainBlocks = append(mainBlocks, dropEdgeBreaks(blocks)...)
+		mainBlocks = append(mainBlocks, dropEdgeBreaks(blocks, func(b markdown.Block) markdown.Block { return b })...)
 	}
 
 	return mainBlocks, removedBlocks, removedNames
 }
+
+// ============================================================================
+// Image & Note Filtering
+// ============================================================================
 
 // imagesAsText replaces images with "[image]" placeholders. Images that only appear on removed
 // pages are not extracted, so removed.md must not link to files that do not exist.
@@ -569,6 +581,10 @@ func (u *unpacker) isSmallImage(baseFile, src string) bool {
 	config, _, err := image.DecodeConfig(bytes.NewReader(data))
 	return err == nil && config.Height <= 80
 }
+
+// ============================================================================
+// Output Writers & Summary Report
+// ============================================================================
 
 func (u *unpacker) writeOutput(mdPath, mdText, removedText string, referencedImgs map[string]bool) (imageCount, fontCount int, err error) {
 	if err := os.MkdirAll(u.outDir, 0o755); err != nil {

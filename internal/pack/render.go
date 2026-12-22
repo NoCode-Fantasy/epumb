@@ -11,6 +11,11 @@ import (
 	"strings"
 )
 
+// ============================================================================
+// Packer State & Inline XHTML
+// ============================================================================
+
+// escapeXML escapes text for safe inclusion inside XHTML/XML elements and attributes.
 func escapeXML(s string) string {
 	var b strings.Builder
 	xml.EscapeText(&b, []byte(s))
@@ -137,6 +142,10 @@ func (p *packer) inlineXHTML(runs []markdown.Run, ch *chapter) string {
 	return b.String()
 }
 
+// ============================================================================
+// Chapter Splitting & Block Rendering
+// ============================================================================
+
 // chapters splits document blocks into separate XHTML chapter files at #, ##, and --- boundaries.
 func (p *packer) chapters() []*chapter {
 	var result []*chapter
@@ -235,6 +244,7 @@ func (p *packer) chapters() []*chapter {
 	return result
 }
 
+// writeBlock serializes a single Markdown block into XHTML inside chapter ch.
 func (p *packer) writeBlock(ch *chapter, block markdown.Block, wantList string, listTag *string) {
 	switch block.Kind {
 	case markdown.KindHeading:
@@ -288,6 +298,7 @@ func (p *packer) writeBlock(ch *chapter, block markdown.Block, wantList string, 
 	}
 }
 
+// wrapXHTMLPage wraps body markup in a complete EPUB 3 XHTML document shell.
 func wrapXHTMLPage(lang string, rtl bool, title, body string) string {
 	dirAttr := ""
 	if rtl {

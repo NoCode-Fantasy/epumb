@@ -12,6 +12,10 @@ import (
 	"strings"
 )
 
+// ============================================================================
+// CLI Entrypoint & Argument Parsing
+// ============================================================================
+
 var version = "dev"
 
 const usage = `usage:
@@ -43,6 +47,7 @@ func main() {
 	}
 }
 
+// isBoolFlagToken reports whether tok takes no following flag value token.
 func isBoolFlagToken(flags *flag.FlagSet, tok string) bool {
 	if tok == "--" || !strings.HasPrefix(tok, "-") || strings.Contains(tok, "=") {
 		return true
@@ -95,6 +100,10 @@ func parseArgs(flags *flag.FlagSet, args []string) (inputPath, outputPath string
 	return paths[0], "", nil
 }
 
+// ============================================================================
+// Subcommand Dispatch
+// ============================================================================
+
 func run(args []string) error {
 	if len(args) == 0 {
 		return errUsage
@@ -133,6 +142,7 @@ func run(args []string) error {
 	return fmt.Errorf("%w: unknown command %q", errUsage, command)
 }
 
+// parseClassMap parses comma-separated "class=action" pairs for unpack -map.
 func parseClassMap(raw string) (map[string]string, error) {
 	result := map[string]string{}
 	for pair := range strings.SplitSeq(raw, ",") {
@@ -148,6 +158,7 @@ func parseClassMap(raw string) (map[string]string, error) {
 	return result, nil
 }
 
+// runUnpack executes the "unpack" subcommand with default output dir derivation.
 func runUnpack(flags *flag.FlagSet, args []string) error {
 	var options unpack.Options
 
@@ -183,6 +194,7 @@ func runUnpack(flags *flag.FlagSet, args []string) error {
 	return nil
 }
 
+// runPack executes the "pack" subcommand with quality validation and default output path derivation.
 func runPack(flags *flag.FlagSet, args []string) error {
 	var options pack.Options
 	flags.IntVar(&options.JPEGQuality, "jpeg-quality", 0, "")

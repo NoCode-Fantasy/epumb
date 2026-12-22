@@ -372,6 +372,39 @@ func TestStandaloneCRLineEndingsNormalized(t *testing.T) {
 	}
 }
 
+func TestEscapeAltRoundTripAndNoteContinuationsAndFenceWarnings(t *testing.T) {
+	rawAlt := "Fig [1]\\a\nb]"
+	imgMD := InlineMD([]Run{{Kind: RunImage, Src: "images/a.png", Alt: rawAlt}})
+	parsed, unbalanced := ParseInline(imgMD)
+	if unbalanced || len(parsed) != 1 || parsed[0].Alt != "Fig [1]\\a b]" {
+		t.Errorf("alt round-trip failed: md=%q parsed=%+v unbalanced=%v", imgMD, parsed, unbalanced)
+	}
+
+	// Indented multi-paragraph footnote followed by block syntax terminates cleanly.
+	doc := ParseMD("[^1]: First line.\n\n  Second paragraph.\n# Heading\n\n```\nunclosed code\n")
+	wantNote := []Run{
+		{Kind: RunText, Text: "First line."},
+		{Kind: RunBreak},
+		{Kind: RunText, Text: "Second paragraph."},
+	}
+	if !slices.Equal(doc.Notes["1"], wantNote) {
+		t.Errorf("multi-paragraph footnote = %+v, want %+v", doc.Notes["1"], wantNote)
+	}
+	if len(doc.Blocks) != 2 || doc.Blocks[0].Kind != KindHeading || doc.Blocks[1].Kind != KindCode {
+		t.Errorf("unexpected blocks after footnote: %+v", doc.Blocks)
+	}
+	warnText := strings.Join(doc.Warn, "\n")
+	if !strings.Contains(warnText, "unclosed ``` code block") {
+		t.Errorf("expected unclosed code fence warning, got %v", doc.Warn)
+	}
+
+	wrapDoc := ParseMD("::: quote\n\nUnclosed.\n\n:::\n:::\n")
+	wrapWarn := strings.Join(wrapDoc.Warn, "\n")
+	if !strings.Contains(wrapWarn, "unexpected closing :::") {
+		t.Errorf("expected unexpected closing ::: warning, got %v", wrapDoc.Warn)
+	}
+}
+
 func FuzzParseMD(f *testing.F) {
 	f.Add(sampleMarkdown)
 	f.Add("---\n:::\n[^a]: [^a]\n# [^a]\n| _ |\n")

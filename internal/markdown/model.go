@@ -2,10 +2,13 @@
 package markdown
 
 import (
-	"regexp"
 	"strings"
 	"unicode"
 )
+
+// ============================================================================
+// Document Model
+// ============================================================================
 
 // BlockKind identifies the structural type of a document-level Markdown block.
 type BlockKind string
@@ -105,11 +108,60 @@ func PlainText(runs []Run) string {
 	return strings.Join(strings.Fields(b.String()), " ")
 }
 
-var (
-	spaceRe       = regexp.MustCompile(`[ \t\r\n\f\v]+`)
-	lineBreakRepl = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ")
-)
+// ============================================================================
+// Run Normalization
+// ============================================================================
 
+var lineBreakRepl = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ")
+
+func isASCIIWhitespace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == '\f' || b == '\v'
+}
+
+// collapseSpaces replaces runs of ASCII whitespace with a single space,
+// returning s with zero allocations when it is already normalized.
+func collapseSpaces(s string) string {
+	clean := true
+	prevSpace := false
+	for i := range len(s) {
+		b := s[i]
+		if b == ' ' {
+			if prevSpace {
+				clean = false
+				break
+			}
+			prevSpace = true
+			continue
+		}
+		if isASCIIWhitespace(b) {
+			clean = false
+			break
+		}
+		prevSpace = false
+	}
+	if clean {
+		return s
+	}
+
+	var out strings.Builder
+	out.Grow(len(s))
+	inSpace := false
+	for i := range len(s) {
+		b := s[i]
+		if isASCIIWhitespace(b) {
+			if !inSpace {
+				out.WriteByte(' ')
+				inSpace = true
+			}
+			continue
+		}
+		inSpace = false
+		out.WriteByte(b)
+	}
+	return out.String()
+}
+
+// appendMerged appends r to dst, coalescing adjacent compatible RunText/RunCode spans.
 func appendMerged(dst []Run, r Run) []Run {
 	if last := len(dst) - 1; last >= 0 {
 		prev := &dst[last]
@@ -144,7 +196,7 @@ func Normalize(runs []Run) []Run {
 				continue
 			}
 		case RunText:
-			r.Text = spaceRe.ReplaceAllString(r.Text, " ")
+			r.Text = collapseSpaces(r.Text)
 			if r.Text == "" {
 				continue
 			}

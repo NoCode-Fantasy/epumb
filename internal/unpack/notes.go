@@ -12,6 +12,10 @@ import (
 	"golang.org/x/net/html"
 )
 
+// ============================================================================
+// Footnote Detection
+// ============================================================================
+
 var (
 	noteLinkTextRe = regexp.MustCompile(`^[\[(]?(\d{1,4}|\*{1,3}|†|‡)[\])]?$`)
 	backlinkMarkRe = regexp.MustCompile(`^[\[(]?(\d{1,4}|\*{1,3}|†|‡)[\]).]?$`)
@@ -316,9 +320,17 @@ func (u *unpacker) resolveNoteTarget(anchor *html.Node, filePath string, ctx *no
 	return targetFile, targetBlock
 }
 
+// ============================================================================
+// Footnote Body Extraction
+// ============================================================================
+
 // leadingNoteMarkRe strips an unambiguous plain-text back-link marker ("[1] ", "(2) ", "2) ", "* ",
 // "<sup>1</sup> "). Bare "N. " (e.g. "2. Dünya Savaşı", "1914. ...") is intentionally NOT matched
 // because ordinal numbers and years start real note prose.
+// ============================================================================
+// Footnote Detection
+// ============================================================================
+
 var (
 	leadingNoteMarkRe = regexp.MustCompile(
 		`^(?:<sup>\\?[\[(]?(?:\d{1,4}|(?:\\\*){1,3}|†|‡)[\]).]?</sup>` +
@@ -346,7 +358,7 @@ func findLeadingBacklink(note *html.Node) *html.Node {
 	for n := first.Parent; n != nil && n != note; n = n.Parent {
 		isLink := n.Data == "a" && strings.Contains(attr(n, "href"), "#")
 		isWrapper := n.Data == "sup" || n.Data == "span" || n.Data == "strong" || n.Data == "b"
-		if (isLink || isWrapper) && backlinkMarkRe.MatchString(textOf(n)) {
+		if (isLink && isBacklinkText(textOf(n))) || (isWrapper && backlinkMarkRe.MatchString(textOf(n))) {
 			marker = n
 		}
 	}

@@ -9,6 +9,10 @@ import (
 	"slices"
 )
 
+// ============================================================================
+// JPEG Recompression
+// ============================================================================
+
 const maxImagePixels = 50_000_000
 
 // recompressJPEG performs lossy JPEG recompression at the given quality.
@@ -46,6 +50,10 @@ func recompressJPEG(data []byte, quality int) ([]byte, bool) {
 	}
 	return out, true
 }
+
+// ============================================================================
+// APP Metadata Inspection (ICC & EXIF)
+// ============================================================================
 
 // jpegMeta scans JPEG APP markers before Start-Of-Scan (0xFFDA) to extract ICC profile
 // segments (APP2) and check if an EXIF orientation tag (APP1) rotates the image.

@@ -11,6 +11,10 @@ import (
 	"time"
 )
 
+// ============================================================================
+// Localized Navigation Labels
+// ============================================================================
+
 type tocEntry struct {
 	title, href string
 	level       int // 1: part; subsequent level-2 entries nest beneath it
@@ -37,6 +41,7 @@ var navLabelsByLang = map[string]langLabels{
 	"ur": {"فہرست", "سرورق", "آغاز"},
 }
 
+// labelsForLang returns localized TOC/landmark labels for the primary language subtag (default: English).
 func labelsForLang(lang string) langLabels {
 	primary, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(lang)), "-")
 	if labels, ok := navLabelsByLang[primary]; ok {
@@ -44,6 +49,10 @@ func labelsForLang(lang string) langLabels {
 	}
 	return navLabelsByLang["en"]
 }
+
+// ============================================================================
+// EPUB 3 Nav & NCX Generation
+// ============================================================================
 
 // buildTOCEntries creates the flat TOC list starting with the book title followed by titled chapters.
 func buildTOCEntries(title, firstPageHref string, chapters []*chapter) []tocEntry {
@@ -116,6 +125,7 @@ func renderNavXHTML(labels langLabels, entries []tocEntry, hasCover bool, firstC
 	return "<nav epub:type=\"toc\" role=\"doc-toc\" id=\"toc\">\n<h2>" + escapeXML(labels.toc) + "</h2>\n<ol>\n" + items + "</ol>\n</nav>\n" + landmarks.String()
 }
 
+// tocDepth returns 2 when any level-2 entry is nested beneath a level-1 part, otherwise 1.
 func tocDepth(entries []tocEntry) int {
 	inPart := false
 	for _, entry := range entries {
@@ -154,6 +164,10 @@ func renderNCX(bookID, title string, entries []tocEntry) string {
 <navMap>
 %s</navMap></ncx>`, escapeXML(bookID), tocDepth(entries), escapeXML(title), navPoints)
 }
+
+// ============================================================================
+// OPF Package Builder
+// ============================================================================
 
 // modifiedTimestamp returns an ISO-8601 UTC timestamp, honoring SOURCE_DATE_EPOCH for reproducible builds.
 func modifiedTimestamp() string {
@@ -200,6 +214,7 @@ var standardMetaKeys = map[string]bool{
 	"coverage": true, "cover": true, "dcterms:modified": true,
 }
 
+// isEPUB3PropertyKey reports whether key uses a known EPUB 3 <meta property="..."> vocabulary prefix.
 func isEPUB3PropertyKey(key string) bool {
 	if strings.ContainsAny(key, " \t\r\n") {
 		return false

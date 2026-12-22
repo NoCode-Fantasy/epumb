@@ -216,6 +216,38 @@ func TestRTLDetectionFromOPFAndPackage(t *testing.T) {
 	if b2.MetaValue("direction") != "rtl" {
 		t.Errorf("expected direction=rtl from package dir, got %q", b2.MetaValue("direction"))
 	}
+
+	// Case 3: Arabic EPUB explicitly marked LTR keeps direction=ltr override.
+	p3 := filepath.Join(t.TempDir(), "rtl_override_ltr.epub")
+	writeZip(t, p3, map[string]string{
+		"META-INF/container.xml": `<container><rootfiles><rootfile full-path="O/c.opf"/></rootfiles></container>`,
+		"O/c.opf":                `<package version="3.0"><metadata><dc:title>كتاب</dc:title><dc:language>ar</dc:language></metadata><manifest><item id="c" href="c.xhtml" media-type="application/xhtml+xml"/></manifest><spine page-progression-direction="ltr"><itemref idref="c"/></spine></package>`,
+		"O/c.xhtml":              `<html><body><p>نص</p></body></html>`,
+	})
+	b3, err := OpenBook(p3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b3.Close()
+	if b3.MetaValue("direction") != "ltr" {
+		t.Errorf("expected direction=ltr override for Arabic EPUB, got %q", b3.MetaValue("direction"))
+	}
+
+	// Case 4: English EPUB with explicit ltr leaves direction unset to avoid frontmatter noise.
+	p4 := filepath.Join(t.TempDir(), "en_ltr.epub")
+	writeZip(t, p4, map[string]string{
+		"META-INF/container.xml": `<container><rootfiles><rootfile full-path="O/c.opf"/></rootfiles></container>`,
+		"O/c.opf":                `<package version="3.0"><metadata><dc:title>Book</dc:title><dc:language>en</dc:language></metadata><manifest><item id="c" href="c.xhtml" media-type="application/xhtml+xml"/></manifest><spine page-progression-direction="ltr"><itemref idref="c"/></spine></package>`,
+		"O/c.xhtml":              `<html><body><p>Text</p></body></html>`,
+	})
+	b4, err := OpenBook(p4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b4.Close()
+	if b4.MetaValue("direction") != "" {
+		t.Errorf("expected empty direction for LTR-language EPUB, got %q", b4.MetaValue("direction"))
+	}
 }
 
 func TestNCXFallbackViaSpineTOCAttrAndMetadata(t *testing.T) {

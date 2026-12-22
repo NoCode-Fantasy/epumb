@@ -135,3 +135,20 @@ func TestWriteFrontmatterSkipsUnsafeKeys(t *testing.T) {
 		t.Errorf("unsafe keys should not be emitted:\n%s", out.String())
 	}
 }
+
+func TestMetaSetAndClone(t *testing.T) {
+	m := Meta{"author": {"Alice"}}
+	m.Set("title", "Book")
+	if m.Get("title") != "Book" {
+		t.Fatalf("Set failed: %+v", m)
+	}
+	m.Set("title", "")
+	if _, exists := m["title"]; exists {
+		t.Fatalf("Set empty should delete key: %+v", m)
+	}
+	clone := m.Clone()
+	clone.Add("author", "Bob")
+	if len(m.Values("author")) != 1 {
+		t.Errorf("mutating clone modified original: orig=%v clone=%v", m.Values("author"), clone.Values("author"))
+	}
+}

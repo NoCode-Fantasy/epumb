@@ -9,8 +9,16 @@ import (
 	"unicode/utf8"
 )
 
+// ============================================================================
+// Escaping & Block Guards
+// ============================================================================
+
 // EscapeText escapes Markdown-significant punctuation so literal characters survive round-trips.
 func EscapeText(s string) string {
+	// Zero-allocation fast path for plain prose with no escapable punctuation.
+	if !strings.ContainsAny(s, "\\*_`<[") {
+		return s
+	}
 	runes := []rune(s)
 	var b strings.Builder
 	b.Grow(len(s))
@@ -29,10 +37,12 @@ func EscapeText(s string) string {
 	return b.String()
 }
 
+// escapeAlt escapes characters that would break Markdown image alt syntax ![alt](src).
 func escapeAlt(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `[`, `\[`, `]`, `\]`, "\n", " ").Replace(s)
 }
 
+// formatCodeSpan wraps s in the shortest backtick fence not present in s, padding edge spaces/ticks.
 func formatCodeSpan(s string) string {
 	fence := "`"
 	for strings.Contains(s, fence) {
@@ -50,6 +60,7 @@ var (
 	noteDefStartRe   = regexp.MustCompile(`^(\[\^[^\]\s]+\]):`)
 )
 
+// guardBlockStart escapes line-leading tokens that ParseMD would interpret as block syntax.
 func guardBlockStart(line string) string {
 	if m := olStartRe.FindStringSubmatch(line); m != nil {
 		return m[1] + `\. ` + line[len(m[0]):]
@@ -62,6 +73,10 @@ func guardBlockStart(line string) string {
 	}
 	return line
 }
+
+// ============================================================================
+// Inline Serialization
+// ============================================================================
 
 // InlineMD serializes a slice of Runs into inline Markdown syntax.
 func InlineMD(runs []Run) string {
@@ -183,6 +198,10 @@ func formatTableCell(runs []Run) string {
 	}
 	return b.String()
 }
+
+// ============================================================================
+// Block Serialization
+// ============================================================================
 
 // WriteBlocks serializes Blocks into Markdown, grouping adjacent blocks with the same Wrap into one ::: fence.
 func WriteBlocks(b *strings.Builder, blocks []Block) {
