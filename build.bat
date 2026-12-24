@@ -1,9 +1,14 @@
 @echo off
 setlocal
 
-if exist dist rmdir /s /q dist
+set "version="
+set /p "version=Version: "
+if not defined version (
+    echo Version is required.
+    exit /b 1
+)
 
-set "version=0.2.1"
+if exist dist rmdir /s /q dist
 set "CGO_ENABLED=0"
 set "TAR=%SystemRoot%\System32\tar.exe"
 
