@@ -62,7 +62,7 @@ func Quote(s string) string {
 		return `""`
 	}
 	if strings.ContainsAny(s, ":#\"\n\r") || strings.ContainsRune("-[{>|'*&!%@` \t", rune(s[0])) ||
-		s[len(s)-1] == ' ' || s[len(s)-1] == '\t' {
+		strings.TrimSpace(s) != s {
 		return strconv.Quote(s)
 	}
 	return s
@@ -84,10 +84,34 @@ func Unquote(s string) string {
 // isSafeFrontmatterKey rejects keys that could corrupt YAML framing or inject syntax.
 func isSafeFrontmatterKey(key string) bool {
 	if key == "" || key == "---" || strings.HasPrefix(key, "-") || strings.HasPrefix(key, "#") ||
-		strings.ContainsAny(key, " \t\r\n") || strings.Contains(key, ": ") || strings.HasSuffix(key, ":") {
+		strings.ContainsAny(key, " \t\r\n") || strings.Contains(key, ": ") || strings.HasSuffix(key, ":") ||
+		strings.TrimSpace(key) != key {
 		return false
 	}
 	return true
+}
+
+// canBlockScalar reports whether s round-trips losslessly through a YAML "|" block scalar.
+func canBlockScalar(s string) bool {
+	if !strings.Contains(s, "\n") || strings.Contains(s, "\r") || strings.HasSuffix(s, "\n") {
+		return false
+	}
+	seen := false
+	for line := range strings.SplitSeq(s, "\n") {
+		if line == "" {
+			continue
+		}
+		if strings.TrimSpace(line) == "" {
+			return false
+		}
+		if !seen {
+			seen = true
+			if line[0] == ' ' || line[0] == '\t' {
+				return false
+			}
+		}
+	}
+	return seen
 }
 
 // ============================================================================
@@ -112,7 +136,7 @@ func WriteFrontmatter(b *strings.Builder, meta Meta) {
 			}
 			return
 		}
-		if strings.Contains(vals[0], "\n") {
+		if canBlockScalar(vals[0]) {
 			fmt.Fprintf(b, "%s: |\n", key)
 			for line := range strings.SplitSeq(vals[0], "\n") {
 				if line != "" {

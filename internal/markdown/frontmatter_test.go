@@ -92,10 +92,24 @@ func TestFrontmatterInlineListAndFoldedScalar(t *testing.T) {
 }
 
 func TestFrontmatterQuotingEdgeCases(t *testing.T) {
-	for _, val := range []string{"", " leading", "trailing ", "has: colon", "#hash", "-dash", "quote\"here", "[list]"} {
+	for _, val := range []string{"", " leading", "trailing ", "\u00a0nbsp", "has: colon", "#hash", "-dash", "quote\"here", "[list]"} {
 		quoted := Quote(val)
 		if got := Unquote(quoted); got != val {
 			t.Errorf("Unquote(Quote(%q)) = %q (quoted=%s)", val, got, quoted)
+		}
+	}
+
+	// Multiline values that parseBlockScalar would alter must fall back to quoted strings and round-trip stably.
+	for _, val := range []string{"\n", "\n\n", "a\n", " a\nb", "\n\ta\nb", "a\n \nb", "a\r\nb", "a\n\nb"} {
+		var first, second strings.Builder
+		WriteFrontmatter(&first, Meta{"k": {val}})
+		doc := ParseMD(first.String())
+		if got := doc.Meta.Get("k"); got != val {
+			t.Errorf("round-trip value %q -> got %q (yaml:\n%s)", val, got, first.String())
+		}
+		WriteFrontmatter(&second, doc.Meta)
+		if first.String() != second.String() {
+			t.Errorf("unstable frontmatter for %q:\n1: %q\n2: %q", val, first.String(), second.String())
 		}
 	}
 }

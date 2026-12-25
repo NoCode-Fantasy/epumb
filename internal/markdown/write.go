@@ -274,13 +274,15 @@ func WriteBlocks(b *strings.Builder, blocks []Block) {
 
 		case KindTable:
 			for rowIdx, row := range block.Rows {
-				b.WriteString("| ")
+				cells := make([]string, len(row))
 				for colIdx, cell := range row {
-					if colIdx > 0 {
-						b.WriteString(" | ")
-					}
-					b.WriteString(formatTableCell(cell))
+					cells[colIdx] = formatTableCell(cell)
 				}
+				if rowIdx > 0 && isTableDelimiterRow(cells) {
+					cells[0] = `\` + cells[0]
+				}
+				b.WriteString("| ")
+				b.WriteString(strings.Join(cells, " | "))
 				b.WriteString(" |\n")
 				if block.Header && rowIdx == 0 && len(row) > 0 {
 					b.WriteByte('|')

@@ -427,10 +427,10 @@ func TestEndToEndFictionRoundTripAndReproducible(t *testing.T) {
 </manifest>
 <spine><itemref idref="p1"/><itemref idref="c1"/><itemref idref="ep"/></spine>
 </package>`,
-		"OEBPS/style.css":         `.epi p { font-style: italic; margin: 1em 2em } .drop { float: left; font-weight: bold }`,
-		"OEBPS/images/cover.jpg":  string(coverJPG),
+		"OEBPS/style.css":             `.epi p { font-style: italic; margin: 1em 2em } .drop { float: left; font-weight: bold }`,
+		"OEBPS/images/cover.jpg":      string(coverJPG),
 		"OEBPS/fonts/Book-BoldIt.otf": "fontbytes",
-		"OEBPS/p1.xhtml":          `<html><body><h1 class="part">Part I</h1></body></html>`,
+		"OEBPS/p1.xhtml":              `<html><body><h1 class="part">Part I</h1></body></html>`,
 		"OEBPS/c1.xhtml": `<html><body>
 <h2 class="departure">The <em>Departure</em></h2>
 <div class="epi"><p>An epigraph.</p></div>

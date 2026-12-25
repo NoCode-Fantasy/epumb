@@ -411,6 +411,8 @@ func FuzzParseMD(f *testing.F) {
 	f.Add("```a `` b``` _x_ **y** `z\n- q`\n")
 	f.Add("</sub>\n<u></u>\n")
 	f.Add("*0 * *0*")
+	f.Add("---\n0:\"\\n\"\n---")
+	f.Add("|\n|----______")
 	f.Fuzz(func(t *testing.T, s string) {
 		doc := ParseMD(s)
 		var out1, out2 strings.Builder
