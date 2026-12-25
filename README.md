@@ -34,9 +34,19 @@ go vet ./...
 go test -race -cover ./...
 
 # Fuzz targets
-go test -fuzz=FuzzParseMD ./internal/markdown
-go test -fuzz=FuzzOpenBook ./internal/epub
-go test -fuzz=FuzzUnpack ./internal/unpack
+go test -fuzz=^FuzzParseMD$ -fuzztime=15s ./internal/markdown
+go test -fuzz=^FuzzOpenBook$ -fuzztime=15s ./internal/epub
+go test -fuzz=^FuzzExpandSelfClosingXHTML$ -fuzztime=15s ./internal/epub
+go test -fuzz=^FuzzUnpack$ -fuzztime=15s ./internal/unpack
+```
+
+If you have [Task](https://taskfile.dev) installed, [Taskfile.yml](Taskfile.yml) provides shortcuts for the same commands plus cross-platform release builds:
+
+```sh
+task build                  # local binary
+task test                   # go test -race -cover ./...
+task fuzz                   # all fuzz targets (override with FUZZTIME=30s)
+task release VERSION=0.2.2  # build zipped release binaries in dist/
 ```
 
 ---

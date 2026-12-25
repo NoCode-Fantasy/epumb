@@ -1,0 +1,83 @@
+# yaml-language-server: $schema=https://taskfile.dev/schema.json
+
+version: '3'
+
+tasks:
+  default:
+    silent: true
+    cmds:
+      - task --list
+
+  build:
+    desc: Build local binary (default VERSION=dev)
+    vars:
+      VERSION: '{{.VERSION | default "dev"}}'
+    cmds:
+      - go build -ldflags="-s -w -X main.version={{.VERSION}}" -o epumb{{exeExt}} .
+
+  clean:
+    desc: Remove dist directory and local binary
+    cmds:
+      - rm -rf dist epumb{{exeExt}}
+
+  fmt:
+    desc: Format Go source files
+    cmds:
+      - go fmt ./...
+
+  vet:
+    desc: Run go vet
+    cmds:
+      - go vet ./...
+
+  test:
+    desc: Run tests with race detector and coverage
+    cmds:
+      - go test -race -cover ./...
+
+  fuzz:
+    desc: Run fuzz targets (default FUZZTIME=15s)
+    vars:
+      FUZZTIME: '{{.FUZZTIME | default "15s"}}'
+    cmds:
+      - go test -fuzz=^FuzzParseMD$ -fuzztime={{.FUZZTIME}} ./internal/markdown
+      - go test -fuzz=^FuzzOpenBook$ -fuzztime={{.FUZZTIME}} ./internal/epub
+      - go test -fuzz=^FuzzExpandSelfClosingXHTML$ -fuzztime={{.FUZZTIME}} ./internal/epub
+      - go test -fuzz=^FuzzUnpack$ -fuzztime={{.FUZZTIME}} ./internal/unpack
+
+  release:
+    desc: Build zipped binaries for all platforms (requires VERSION=x.y.z)
+    requires:
+      vars: [VERSION]
+    cmds:
+      - rm -rf dist
+      - for:
+          matrix:
+            OS: [windows, linux, darwin]
+            ARCH: [amd64, arm64]
+        task: release:target
+        vars:
+          GOOS: '{{.ITEM.OS}}'
+          GOARCH: '{{.ITEM.ARCH}}'
+          VERSION: '{{.VERSION}}'
+
+  release:target:
+    internal: true
+    vars:
+      TARGET_OS: '{{if eq .GOOS "windows"}}win{{else}}{{.GOOS}}{{end}}'
+      TARGET: '{{.TARGET_OS}}-{{.GOARCH}}'
+      BIN: 'epumb{{if eq .GOOS "windows"}}.exe{{end}}'
+      OUTDIR: 'dist/{{.TARGET}}'
+      ARCHIVE: 'dist/epumb-{{.VERSION}}-{{.TARGET}}.zip'
+      WIN_TAR: '{{toSlash (env "SystemRoot")}}/System32/tar.exe'
+    env:
+      CGO_ENABLED: '0'
+      GOOS: '{{.GOOS}}'
+      GOARCH: '{{.GOARCH}}'
+    cmds:
+      - defer: rm -rf "{{.OUTDIR}}"
+      - go build -ldflags="-s -w -X main.version={{.VERSION}}" -o "{{.OUTDIR}}/{{.BIN}}" .
+      - cmd: '"{{.WIN_TAR}}" -a -cf "{{.ARCHIVE}}" -C "{{.OUTDIR}}" "{{.BIN}}"'
+        platforms: [windows]
+      - cmd: zip -j "{{.ARCHIVE}}" "{{.OUTDIR}}/{{.BIN}}"
+        platforms: [linux, darwin]
