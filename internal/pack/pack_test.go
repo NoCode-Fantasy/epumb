@@ -523,10 +523,10 @@ See [Site](https://example.com) and ~~old~~.
 		}
 	}
 
-	// HTML comments are stripped from prose but preserved inside fenced code blocks.
+	// HTML comments are stripped from prose (preserving closing-line text) and kept inside code blocks.
 	src2 := filepath.Join(dir, "src2")
 	os.MkdirAll(src2, 0o755)
-	os.WriteFile(filepath.Join(src2, "book.md"), []byte("---\ntitle: Comments\nlanguage: en\n---\n\n## One\n\n<!-- hidden note -->\n\nVisible<!-- inline --> text.\n\n```\n<!-- in code -->\n```\n"), 0o644)
+	os.WriteFile(filepath.Join(src2, "book.md"), []byte("---\ntitle: Comments\nlanguage: en\n---\n\n## One\n\n<!-- hidden note -->\n\n<!--\nmulti\n--> After comment.\n\nVisible<!-- inline --> text.\n\n```\n<!-- in code -->\n```\n"), 0o644)
 	out2 := filepath.Join(dir, "out2.epub")
 	if _, err := Pack(src2, out2, Options{}); err != nil {
 		t.Fatal(err)
@@ -540,7 +540,23 @@ See [Site](https://example.com) and ~~old~~.
 	if strings.Contains(ch2, "hidden note") || strings.Contains(ch2, "<!-- inline -->") {
 		t.Errorf("HTML comment leaked into XHTML:\n%s", ch2)
 	}
-	if !strings.Contains(ch2, "Visible text.") || !strings.Contains(ch2, "&lt;!-- in code --&gt;") {
-		t.Errorf("expected visible prose and preserved code comment in XHTML:\n%s", ch2)
+	if !strings.Contains(ch2, "<p>After comment.</p>") || !strings.Contains(ch2, "Visible text.") || !strings.Contains(ch2, "&lt;!-- in code --&gt;") {
+		t.Errorf("expected closing-line text, visible prose, and preserved code comment in XHTML:\n%s", ch2)
+	}
+
+	// Unclosed HTML comments (block or inline) must fail Pack instead of silently dropping/corrupting text.
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"unclosed block", "## One\n\n<!-- unclosed\n-- >\n\n## Two\n\nText.\n"},
+		{"unclosed inline", "## One\n\nHello <!-- unclosed\n"},
+	} {
+		badDir := filepath.Join(dir, tc.name)
+		os.MkdirAll(badDir, 0o755)
+		os.WriteFile(filepath.Join(badDir, "book.md"), []byte("---\ntitle: Bad\nlanguage: en\n---\n\n"+tc.body), 0o644)
+		if _, err := Pack(badDir, filepath.Join(dir, tc.name+".epub"), Options{}); err == nil || !strings.Contains(err.Error(), "unclosed <!-- comment") {
+			t.Errorf("%s: expected unclosed comment error, got %v", tc.name, err)
+		}
 	}
 }

@@ -462,7 +462,7 @@ Before <!-- inline --> after and ` + "`<!-- inline code -->`" + `.
 <!--
 multi-line
 note
--->
+--> Bu cümle kitabın parçası.
 
 ` + "```html\n<!-- kept in code -->\n```" + `
 
@@ -487,6 +487,7 @@ note
 	got := out.String()
 	for _, want := range []string{
 		"Before after and `<!-- inline code -->`.",
+		"Bu cümle kitabın parçası.",
 		"<!-- kept in code -->",
 		"- Plus one\n  3. Nested paren three\n  4. Nested paren four\n- Plus two",
 		`\+ literal plus`,
@@ -503,13 +504,15 @@ note
 		}
 	}
 
-	// Unclosed comment warns without leaking unfinished text.
+	// Unclosed comment warns without swallowing remaining text or chapters.
 	unclosedInline := ParseMD("Hello <!-- unclosed")
-	if len(unclosedInline.Warn) == 0 || PlainText(unclosedInline.Blocks[0].Runs) != "Hello" {
+	if len(unclosedInline.Warn) == 0 || !strings.Contains(unclosedInline.Warn[0], "unclosed <!-- comment") ||
+		PlainText(unclosedInline.Blocks[0].Runs) != "Hello <!-- unclosed" {
 		t.Errorf("unexpected unclosed inline comment parse: warn=%v blocks=%+v", unclosedInline.Warn, unclosedInline.Blocks)
 	}
-	unclosedBlock := ParseMD("<!-- unclosed block\nline2\n")
-	if len(unclosedBlock.Warn) == 0 || len(unclosedBlock.Blocks) != 0 {
+	unclosedBlock := ParseMD("<!-- unclosed block\n\n## Chapter 2\n\nKept text.\n")
+	if len(unclosedBlock.Warn) == 0 || !strings.Contains(unclosedBlock.Warn[0], "unclosed <!-- comment") ||
+		len(unclosedBlock.Blocks) != 3 || PlainText(unclosedBlock.Blocks[2].Runs) != "Kept text." {
 		t.Errorf("unexpected unclosed block comment parse: warn=%v blocks=%+v", unclosedBlock.Warn, unclosedBlock.Blocks)
 	}
 }
@@ -525,6 +528,7 @@ func FuzzParseMD(f *testing.F) {
 	f.Add("> quote\n\n* item\n  5. nested\n\n[link](https://example.com) ~~strike~~ #### deep\n")
 	f.Add("~~~  ~~")
 	f.Add("<!-- comment -->\n\n<!--\nmulti\n-->\n\n+ item\n  3) nested\n")
+	f.Add("<!--\nnot\n--> trailing text\n")
 	f.Fuzz(func(t *testing.T, s string) {
 		doc := ParseMD(s)
 		var out1, out2 strings.Builder

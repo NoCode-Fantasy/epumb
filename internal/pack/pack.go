@@ -279,6 +279,11 @@ func Pack(inputPath, outputPath string, opt Options) (*Report, error) {
 	}
 
 	p := newPacker(markdown.ParseMD(string(mdBytes)))
+	for _, w := range p.doc.Warn {
+		if strings.Contains(w, "unclosed <!-- comment") {
+			return nil, fmt.Errorf("book.md: %s", w)
+		}
+	}
 	meta := p.doc.Meta
 	if opt.Version != "" {
 		meta.Set("epumb_version", opt.Version)

@@ -292,7 +292,8 @@ func parseInline(src string) (runs []Run, unbalanced bool, warnings []string) {
 					continue
 				}
 				warnings = append(warnings, "unclosed <!-- comment")
-				i = len(src)
+				text.WriteString("<!--")
+				i += 4
 				continue
 			}
 			matched := false
@@ -700,16 +701,23 @@ func ParseMD(src string) Doc {
 				p.flushParagraph()
 			case hasUnclosed:
 				p.flushParagraph()
-				startLine := lineNum
 				closedComment := false
-				for lineIdx++; lineIdx < len(lines); lineIdx++ {
-					if strings.Contains(lines[lineIdx], "-->") {
+				for scan := lineIdx + 1; scan < len(lines); scan++ {
+					if _, after, ok := strings.Cut(lines[scan], "-->"); ok {
+						lineIdx = scan
 						closedComment = true
+						if strings.TrimSpace(after) != "" {
+							lines[lineIdx] = after
+							lineIdx--
+						}
 						break
 					}
 				}
 				if !closedComment {
-					p.doc.Warn = append(p.doc.Warn, fmt.Sprintf("line %d: unclosed <!-- comment", startLine))
+					p.doc.Warn = append(p.doc.Warn, fmt.Sprintf("line %d: unclosed <!-- comment", lineNum))
+					if rest := strings.TrimSpace(line[4:]); rest != "" {
+						p.appendParaLine(rest, lineNum)
+					}
 				}
 			default:
 				if p.pendingWrap != "" {
