@@ -3,7 +3,7 @@ package unpack
 import (
 	"archive/zip"
 	"bytes"
-	"epubmd/internal/epub"
+	"epumb/internal/epub"
 	"io"
 	"path/filepath"
 	"testing"

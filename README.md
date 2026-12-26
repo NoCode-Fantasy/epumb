@@ -1,4 +1,4 @@
-# epumb (`epubmd`)
+# epumb
 
 EPUB 2/3 -> editable Markdown archive (`book.md` + `images/`) -> reproducible EPUB 3.
 
@@ -54,9 +54,9 @@ task release VERSION=0.2.2  # build zipped release binaries in dist/
 ## CLI Usage
 
 ```sh
-epubmd unpack [options] book.epub [output_dir]        # default: <stem> (or <name>_md if extensionless)
-epubmd pack   [options] dir|archive.zip [output.epub] # default: <abs_input>.clean.epub (single-folder .zip ok)
-epubmd version                                        # defaults to dev (with VCS rev; override with -ldflags="-X main.version=...")
+epumb unpack [options] book.epub [output_dir]        # default: <stem> (or <name>_md if extensionless)
+epumb pack   [options] dir|archive.zip [output.epub] # default: <abs_input>.clean.epub (single-folder .zip ok)
+epumb version                                        # defaults to dev (with VCS rev; override with -ldflags="-X main.version=...")
 ```
 
 Flags may appear before or after positional arguments (`parseArgs` continues parsing past paths).
@@ -87,7 +87,7 @@ Environment:
 
 | Syntax | Meaning |
 |---|---|
-| Leading `---` ... `---` | YAML frontmatter: `title`, `subtitle`, `author`, `contributor`, `language`, `direction`, `series`, `series_index`, `publisher`, `date`, `identifier`, `identifiers`, `rights`, `source`, `type`, `format`, `relation`, `coverage`, `tags`, `description`, `cover`, `epubmd_version`, `epubmd_source_sha256`, plus preserved `schema:*`, `a11y:*`, `dcterms:*`, `calibre:*`, etc. |
+| Leading `---` ... `---` | YAML frontmatter: `title`, `subtitle`, `author`, `contributor`, `language`, `direction`, `series`, `series_index`, `publisher`, `date`, `identifier`, `identifiers`, `rights`, `source`, `type`, `format`, `relation`, `coverage`, `tags`, `description`, `cover`, `epumb_version`, `epumb_source_sha256`, plus preserved `schema:*`, `a11y:*`, `dcterms:*`, `calibre:*`, etc. |
 | `#` / `##` / `###` | Part (new file) / Chapter (new file) / Subheading (in-page). Inline formatting preserved. |
 | Blank line | Paragraph break |
 | Trailing `\` | Hard line break (`<br/>`) |
@@ -129,7 +129,7 @@ OEBPS/fonts/              # only if fonts/ exists and contains valid body fonts
 
 ```text
 main.go                      CLI entrypoint, flag parsing, subcommand dispatch
-epubmd_test.go               End-to-end round-trip tests + strict EPUB 3 validator
+epumb_test.go               End-to-end round-trip tests + strict EPUB 3 validator
 
 internal/epub/
   reader.go                  Container/OPF/nav/NCX reader, DRM check, XHTML expander, limits, SafeName/UniqueName

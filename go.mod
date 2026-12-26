@@ -1,4 +1,4 @@
-module epubmd
+module epumb
 
 go 1.26.0
 

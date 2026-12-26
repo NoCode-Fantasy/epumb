@@ -2,7 +2,7 @@ package pack
 
 import (
 	"archive/zip"
-	"epubmd/internal/epub"
+	"epumb/internal/epub"
 	"fmt"
 	"os"
 	"path/filepath"

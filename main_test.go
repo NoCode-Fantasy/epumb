@@ -5,8 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"epubmd/internal/pack"
-	"epubmd/internal/unpack"
+	"epumb/internal/pack"
+	"epumb/internal/unpack"
 	"errors"
 	"flag"
 	"io"
@@ -99,8 +99,11 @@ func TestRunCLI(t *testing.T) {
 	if err := run([]string{"version"}, io.Discard); err != nil {
 		t.Errorf("version failed: %v", err)
 	}
-	if err := run([]string{"-version"}, io.Discard); err != nil {
+	var vBuf bytes.Buffer
+	if err := run([]string{"-version"}, &vBuf); err != nil {
 		t.Errorf("-version failed: %v", err)
+	} else if !bytes.HasPrefix(vBuf.Bytes(), []byte("epumb ")) {
+		t.Errorf("unexpected version output: %q", vBuf.String())
 	}
 	if err := run([]string{"pack", "-jpeg-quality", "99", "dir"}, io.Discard); !errors.Is(err, errUsage) {
 		t.Errorf("out-of-range -jpeg-quality should return errUsage, got %v", err)

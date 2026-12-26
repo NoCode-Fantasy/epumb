@@ -5,8 +5,8 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"epubmd/internal/epub"
-	"epubmd/internal/markdown"
+	"epumb/internal/epub"
+	"epumb/internal/markdown"
 	"fmt"
 	"image"
 	_ "image/gif"
@@ -223,10 +223,10 @@ func unpackBook(book *epub.Book, inputPath, sourceSHA256, outputDir string, opt 
 		meta.Set("title", strings.TrimSuffix(filepath.Base(inputPath), filepath.Ext(inputPath)))
 	}
 	if opt.Version != "" {
-		meta.Set("epubmd_version", opt.Version)
+		meta.Set("epumb_version", opt.Version)
 	}
 	if sourceSHA256 != "" {
-		meta.Set("epubmd_source_sha256", sourceSHA256)
+		meta.Set("epumb_source_sha256", sourceSHA256)
 	}
 
 	mdText, referencedImgs := renderBookMarkdown(meta, mainBlocks, notes, coverName)

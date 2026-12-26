@@ -2,8 +2,8 @@ package pack
 
 import (
 	"archive/zip"
-	"epubmd/internal/epub"
-	"epubmd/internal/markdown"
+	"epumb/internal/epub"
+	"epumb/internal/markdown"
 	"io"
 	"os"
 	"path/filepath"

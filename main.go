@@ -2,8 +2,8 @@ package main
 
 import (
 	"encoding/json"
-	"epubmd/internal/pack"
-	"epubmd/internal/unpack"
+	"epumb/internal/pack"
+	"epumb/internal/unpack"
 	"errors"
 	"flag"
 	"fmt"
@@ -57,9 +57,9 @@ func resolveVersion(base string) string {
 }
 
 const usage = `usage:
-  epubmd unpack [options] book.epub [output_dir]
-  epubmd pack   [options] dir|archive.zip [output.epub]
-  epubmd version
+  epumb unpack [options] book.epub [output_dir]
+  epumb pack   [options] dir|archive.zip [output.epub]
+  epumb version
 
 unpack options:
   -map class=action,...  break, quote, epigraph, center, right, plain, h1, h2, h3, drop
@@ -166,7 +166,7 @@ func run(args []string, stdout io.Writer) error {
 		return nil
 
 	case "version", "-version", "--version":
-		fmt.Fprintln(stdout, "epubmd", version)
+		fmt.Fprintln(stdout, "epumb", version)
 		return nil
 
 	case "unpack":

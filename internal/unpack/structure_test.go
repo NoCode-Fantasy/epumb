@@ -1,7 +1,7 @@
 package unpack
 
 import (
-	"epubmd/internal/markdown"
+	"epumb/internal/markdown"
 	"os"
 	"path/filepath"
 	"slices"

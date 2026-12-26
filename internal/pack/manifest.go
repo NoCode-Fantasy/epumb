@@ -2,7 +2,7 @@
 package pack
 
 import (
-	"epubmd/internal/markdown"
+	"epumb/internal/markdown"
 	"fmt"
 	"os"
 	"sort"

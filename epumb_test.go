@@ -6,9 +6,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/xml"
-	"epubmd/internal/epub"
-	"epubmd/internal/pack"
-	"epubmd/internal/unpack"
+	"epumb/internal/epub"
+	"epumb/internal/pack"
+	"epumb/internal/unpack"
 	"image"
 	"image/jpeg"
 	"io"
@@ -465,8 +465,8 @@ func TestEndToEndFictionRoundTripAndReproducible(t *testing.T) {
 		"# Epilogue\n",
 		"[^1]: Important footnote.",
 		"a11y:certifiedBy: Example",
-		"epubmd_version: 0.2.1",
-		"epubmd_source_sha256: " + wantInSHA,
+		"epumb_version: 0.2.1",
+		"epumb_source_sha256: " + wantInSHA,
 	} {
 		if !strings.Contains(md, want) {
 			t.Errorf("missing %q in book.md:\n%s", want, md)
@@ -500,8 +500,8 @@ func TestEndToEndFictionRoundTripAndReproducible(t *testing.T) {
 		reopened.MetaValue("series") != "The Stormlight Archive" ||
 		reopened.MetaValue("a11y:certifiedBy") != "Example" ||
 		reopened.MetaValue("schema:accessMode") != "textual" ||
-		reopened.MetaValue("epubmd_version") != "0.2.2" ||
-		reopened.MetaValue("epubmd_source_sha256") != wantInSHA ||
+		reopened.MetaValue("epumb_version") != "0.2.2" ||
+		reopened.MetaValue("epumb_source_sha256") != wantInSHA ||
 		!slices.Equal(reopened.Meta["author"], []string{"Brandon Sanderson", "Co-Author"}) ||
 		!slices.Equal(reopened.Meta["tags"], []string{"Fantasy", "Epic Fantasy"}) {
 		t.Errorf("metadata round-trip mismatch: %+v", reopened.Meta)
@@ -513,11 +513,11 @@ func TestEndToEndFictionRoundTripAndReproducible(t *testing.T) {
 		t.Fatal(err)
 	}
 	reMD := readTestFile(t, filepath.Join(reunpackedDir, "book.md"))
-	if strings.Count(reMD, "epubmd_version:") != 1 || !strings.Contains(reMD, "epubmd_version: 0.2.3\n") {
-		t.Errorf("expected single overwritten epubmd_version on re-unpack:\n%s", reMD)
+	if strings.Count(reMD, "epumb_version:") != 1 || !strings.Contains(reMD, "epumb_version: 0.2.3\n") {
+		t.Errorf("expected single overwritten epumb_version on re-unpack:\n%s", reMD)
 	}
-	if strings.Count(reMD, "epubmd_source_sha256:") != 1 {
-		t.Errorf("expected single overwritten epubmd_source_sha256 on re-unpack:\n%s", reMD)
+	if strings.Count(reMD, "epumb_source_sha256:") != 1 {
+		t.Errorf("expected single overwritten epumb_source_sha256 on re-unpack:\n%s", reMD)
 	}
 }
 

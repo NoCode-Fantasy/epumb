@@ -10,8 +10,8 @@ import (
 	"archive/zip"
 	"compress/flate"
 	"crypto/sha1"
-	"epubmd/internal/epub"
-	"epubmd/internal/markdown"
+	"epumb/internal/epub"
+	"epumb/internal/markdown"
 	"errors"
 	"fmt"
 	"io"
@@ -29,7 +29,7 @@ import (
 // Options configures EPUB packing behavior.
 type Options struct {
 	JPEGQuality int    // 0 leaves JPEG images untouched (lossless)
-	Version     string // epubmd version recorded in content.opf
+	Version     string // epumb version recorded in content.opf
 }
 
 // Report summarizes the outcome of a Pack run.
@@ -281,7 +281,7 @@ func Pack(inputPath, outputPath string, opt Options) (*Report, error) {
 	p := newPacker(markdown.ParseMD(string(mdBytes)))
 	meta := p.doc.Meta
 	if opt.Version != "" {
-		meta.Set("epubmd_version", opt.Version)
+		meta.Set("epumb_version", opt.Version)
 	}
 
 	title := meta.Get("title")
@@ -322,7 +322,7 @@ func Pack(inputPath, outputPath string, opt Options) (*Report, error) {
 	}
 
 	// Create temporary output file; defers run LIFO so tmpFile closes before removal on error.
-	tmpFile, err := os.CreateTemp(filepath.Dir(outputPath), ".epubmd-*")
+	tmpFile, err := os.CreateTemp(filepath.Dir(outputPath), ".epumb-*")
 	if err != nil {
 		return nil, err
 	}
@@ -379,7 +379,7 @@ func Pack(inputPath, outputPath string, opt Options) (*Report, error) {
 
 	return &Report{
 		Version:            opt.Version,
-		SourceSHA256:       meta.Get("epubmd_source_sha256"),
+		SourceSHA256:       meta.Get("epumb_source_sha256"),
 		OutputPath:         outputPath,
 		SizeBytes:          sizeBytes,
 		Chapters:           len(chapters),

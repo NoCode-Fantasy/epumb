@@ -2,7 +2,7 @@
 package unpack
 
 import (
-	"epubmd/internal/markdown"
+	"epumb/internal/markdown"
 	"path"
 	"regexp"
 	"strconv"

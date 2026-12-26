@@ -3,8 +3,8 @@ package pack
 
 import (
 	"encoding/xml"
-	"epubmd/internal/epub"
-	"epubmd/internal/markdown"
+	"epumb/internal/epub"
+	"epumb/internal/markdown"
 	"fmt"
 	"path"
 	"slices"

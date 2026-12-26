@@ -2,8 +2,8 @@
 package unpack
 
 import (
-	"epubmd/internal/epub"
-	"epubmd/internal/markdown"
+	"epumb/internal/epub"
+	"epumb/internal/markdown"
 	"path"
 	"regexp"
 	"strconv"

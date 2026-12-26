@@ -2,7 +2,7 @@
 package pack
 
 import (
-	"epubmd/internal/epub"
+	"epumb/internal/epub"
 	"errors"
 	"fmt"
 	"io/fs"
