@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 )
 
@@ -18,6 +19,42 @@ import (
 // ============================================================================
 
 var version = "dev"
+
+func init() {
+	version = resolveVersion(version)
+}
+
+func resolveVersion(base string) string {
+	if base != "" && base != "dev" {
+		return base
+	}
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "dev"
+	}
+	if info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return info.Main.Version
+	}
+	var rev, modified string
+	for _, s := range info.Settings {
+		switch s.Key {
+		case "vcs.revision":
+			rev = s.Value
+		case "vcs.modified":
+			modified = s.Value
+		}
+	}
+	if rev == "" {
+		return "dev"
+	}
+	if len(rev) > 7 {
+		rev = rev[:7]
+	}
+	if modified == "true" {
+		return "dev-" + rev + "-dirty"
+	}
+	return "dev-" + rev
+}
 
 const usage = `usage:
   epubmd unpack [options] book.epub [output_dir]

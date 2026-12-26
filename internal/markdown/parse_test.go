@@ -346,8 +346,8 @@ func TestNormalizeMergingAndTrimming(t *testing.T) {
 }
 
 func TestAllStyleFlagsCombinationAndEscaping(t *testing.T) {
-	all := StyleItalic | StyleBold | StyleUnderline | StyleSup | StyleSub
-	in := []Run{{Kind: RunText, Style: all, Text: `a*b_c` + "`" + `d\e<f[^1]![g]`}}
+	all := StyleItalic | StyleBold | StyleUnderline | StyleSup | StyleSub | StyleStrike
+	in := []Run{{Kind: RunText, Style: all, Text: `a*b_c~~d` + "`" + `e\f<g[^1]![h][x](y)`}}
 	md := InlineMD(in)
 	parsed, unbalanced := ParseInline(md)
 	if unbalanced {
@@ -405,6 +405,55 @@ func TestEscapeAltRoundTripAndNoteContinuationsAndFenceWarnings(t *testing.T) {
 	}
 }
 
+func TestLinksStrikeQuoteListsAndHandEditWarnings(t *testing.T) {
+	src := `#### Deep Heading
+
+> Quoted line 1
+> Quoted line 2
+
+* Star one
+  5. Nested start five
+  6. Nested six
+* Star two
+
+See [Wiki](https://en.wikipedia.org/wiki/Foo_(bar)) and ~~strike~~ <s>s</s> <del>d</del>.
+`
+	doc := ParseMD(src)
+	warnText := strings.Join(doc.Warn, "\n")
+	if !strings.Contains(warnText, "heading level 4 is not supported") {
+		t.Errorf("expected #### warning, got %v", doc.Warn)
+	}
+	if doc.Blocks[0].Kind != KindHeading || doc.Blocks[0].Level != 3 {
+		t.Errorf("expected #### clamped to ###, got %+v", doc.Blocks[0])
+	}
+	if doc.Blocks[1].Kind != KindParagraph || doc.Blocks[1].Wrap != WrapQuote {
+		t.Errorf("expected > quote block, got %+v", doc.Blocks[1])
+	}
+	if doc.Blocks[3].Kind != KindListItem || !doc.Blocks[3].Ordered || doc.Blocks[3].ListStart != 5 || doc.Blocks[3].ListDepth != 1 {
+		t.Errorf("expected nested ordered list item starting at 5, got %+v", doc.Blocks[3])
+	}
+
+	var out strings.Builder
+	WriteBlocks(&out, doc.Blocks)
+	for _, want := range []string{
+		"### Deep Heading",
+		"::: quote\n\nQuoted line 1 Quoted line 2\n\n:::",
+		"- Star one\n  5. Nested start five\n  6. Nested six\n- Star two",
+		"[Wiki](https://en.wikipedia.org/wiki/Foo_(bar))",
+		"~~strike~~ ~~s~~ ~~d~~",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q in:\n%s", want, out.String())
+		}
+	}
+
+	warnDoc := ParseMD("[bad](relative.html) and <span>html</span>\n")
+	w := strings.Join(warnDoc.Warn, "\n")
+	if !strings.Contains(w, "unsupported link URL") || !strings.Contains(w, "unsupported HTML tag <span>") {
+		t.Errorf("expected warnings for unsupported link and HTML tag, got %v", warnDoc.Warn)
+	}
+}
+
 func FuzzParseMD(f *testing.F) {
 	f.Add(sampleMarkdown)
 	f.Add("---\n:::\n[^a]: [^a]\n# [^a]\n| _ |\n")
@@ -413,6 +462,8 @@ func FuzzParseMD(f *testing.F) {
 	f.Add("*0 * *0*")
 	f.Add("---\n0:\"\\n\"\n---")
 	f.Add("|\n|----______")
+	f.Add("> quote\n\n* item\n  5. nested\n\n[link](https://example.com) ~~strike~~ #### deep\n")
+	f.Add("~~~  ~~")
 	f.Fuzz(func(t *testing.T, s string) {
 		doc := ParseMD(s)
 		var out1, out2 strings.Builder

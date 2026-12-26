@@ -13,10 +13,27 @@ import (
 // Escaping & Block Guards
 // ============================================================================
 
+// hasLinkClose reports whether runes contains a `](` sequence without an intervening newline.
+func hasLinkClose(runes []rune) bool {
+	for i := 0; i < len(runes); i++ {
+		if runes[i] == '\n' {
+			return false
+		}
+		if runes[i] == '\\' && i+1 < len(runes) {
+			i++
+			continue
+		}
+		if runes[i] == ']' {
+			return i+1 < len(runes) && runes[i+1] == '('
+		}
+	}
+	return false
+}
+
 // EscapeText escapes Markdown-significant punctuation so literal characters survive round-trips.
 func EscapeText(s string) string {
 	// Zero-allocation fast path for plain prose with no escapable punctuation.
-	if !strings.ContainsAny(s, "\\*_`<[") {
+	if !strings.ContainsAny(s, "\\*_`<[~") {
 		return s
 	}
 	runes := []rune(s)
@@ -28,8 +45,9 @@ func EscapeText(s string) string {
 			next = runes[i+1]
 		}
 		if ch == '\\' || ch == '*' || ch == '_' || ch == '`' ||
+			(ch == '~' && (next == '~' || (i > 0 && runes[i-1] == '~'))) ||
 			(ch == '<' && (next == '/' || unicode.IsLetter(next))) ||
-			(ch == '[' && (next == '^' || (i > 0 && runes[i-1] == '!'))) {
+			(ch == '[' && (next == '^' || (i > 0 && runes[i-1] == '!') || hasLinkClose(runes[i+1:]))) {
 			b.WriteByte('\\')
 		}
 		b.WriteRune(ch)
@@ -54,8 +72,39 @@ func formatCodeSpan(s string) string {
 	return fence + s + fence
 }
 
+// escapeLinkURL percent-encodes whitespace and unbalanced parentheses in u so [label](url) round-trips cleanly.
+func escapeLinkURL(u string) string {
+	parensBalanced := true
+	depth := 0
+	for i := range len(u) {
+		switch u[i] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth < 0 {
+				parensBalanced = false
+			}
+		}
+	}
+	if depth != 0 {
+		parensBalanced = false
+	}
+	var b strings.Builder
+	b.Grow(len(u))
+	for i := range len(u) {
+		ch := u[i]
+		if ch <= ' ' || ch == 0x7f || (!parensBalanced && (ch == '(' || ch == ')')) {
+			fmt.Fprintf(&b, "%%%02X", ch)
+			continue
+		}
+		b.WriteByte(ch)
+	}
+	return b.String()
+}
+
 var (
-	blockStartRe   = regexp.MustCompile(`^(#|- |:::|\||---)`)
+	blockStartRe   = regexp.MustCompile(`^(#|- |:::|\||---|>)`)
 	olStartRe      = regexp.MustCompile(`^(\d+)\. `)
 	noteDefStartRe = regexp.MustCompile(`^(\[\^[^\]\s]+\]):`)
 )
@@ -91,6 +140,29 @@ func InlineMD(runs []Run) string {
 			b.WriteString("\\\n")
 		case RunCode:
 			b.WriteString(formatCodeSpan(lineBreakRepl.Replace(r.Text)))
+		case RunLink:
+			tags := [...]struct {
+				on          bool
+				open, close string
+			}{
+				{r.Style.Has(StyleUnderline), "<u>", "</u>"},
+				{r.Style.Has(StyleSup), "<sup>", "</sup>"},
+				{r.Style.Has(StyleSub), "<sub>", "</sub>"},
+				{r.Style.Has(StyleStrike), "~~", "~~"},
+				{r.Style.Has(StyleBold), "**", "**"},
+				{r.Style.Has(StyleItalic), "_", "_"},
+			}
+			for _, t := range tags {
+				if t.on {
+					b.WriteString(t.open)
+				}
+			}
+			fmt.Fprintf(&b, "[%s](%s)", escapeAlt(r.Text), escapeLinkURL(r.URL))
+			for i := len(tags) - 1; i >= 0; i-- {
+				if tags[i].on {
+					b.WriteString(tags[i].close)
+				}
+			}
 		default:
 			core := strings.Trim(r.Text, " ")
 			if core == "" {
@@ -133,6 +205,7 @@ func InlineMD(runs []Run) string {
 				{r.Style.Has(StyleUnderline), "<u>", "</u>"},
 				{r.Style.Has(StyleSup), "<sup>", "</sup>"},
 				{r.Style.Has(StyleSub), "<sub>", "</sub>"},
+				{r.Style.Has(StyleStrike), "~~", "~~"},
 				{r.Style.Has(StyleBold), "**", "**"},
 				{r.Style.Has(StyleItalic), italicDelim, italicDelim},
 			}
@@ -141,7 +214,16 @@ func InlineMD(runs []Run) string {
 					b.WriteString(t.open)
 				}
 			}
-			b.WriteString(EscapeText(core))
+			escaped := EscapeText(core)
+			if r.Style.Has(StyleStrike) {
+				if strings.HasPrefix(escaped, "~") {
+					escaped = `\` + escaped
+				}
+				if strings.HasSuffix(escaped, "~") && !strings.HasSuffix(escaped, `\~`) {
+					escaped = escaped[:len(escaped)-1] + `\~`
+				}
+			}
+			b.WriteString(escaped)
 			for i := len(tags) - 1; i >= 0; i-- {
 				if tags[i].on {
 					b.WriteString(tags[i].close)
@@ -207,8 +289,8 @@ func formatTableCell(runs []Run) string {
 func WriteBlocks(b *strings.Builder, blocks []Block) {
 	currentWrap := ""
 	var prevKind BlockKind
-	prevOrdered := false
-	olNum := 0
+	var olNums []int
+	var orderedAtDepth []bool
 
 	for _, block := range blocks {
 		if block.Wrap != currentWrap {
@@ -220,13 +302,17 @@ func WriteBlocks(b *strings.Builder, blocks []Block) {
 			}
 			currentWrap = block.Wrap
 			prevKind = ""
-			olNum = 0
+			olNums = olNums[:0]
+			orderedAtDepth = orderedAtDepth[:0]
 		}
 
-		// Separate a list from a following non-list block or an opposite-ordered list.
-		if prevKind == KindListItem && (block.Kind != KindListItem || block.Ordered != prevOrdered) {
+		// Separate a list from a following non-list block, an opposite-ordered top-level list,
+		// or a top-level ordered list with an explicit start > 1.
+		if prevKind == KindListItem && (block.Kind != KindListItem ||
+			(block.ListDepth == 0 && (block.Ordered != orderedAtDepth[0] || (block.Ordered && block.ListStart > 1)))) {
 			b.WriteByte('\n')
-			olNum = 0
+			olNums = olNums[:0]
+			orderedAtDepth = orderedAtDepth[:0]
 		}
 
 		switch block.Kind {
@@ -246,13 +332,30 @@ func WriteBlocks(b *strings.Builder, blocks []Block) {
 			b.WriteString("\n\n")
 
 		case KindListItem:
-			if block.Ordered {
-				olNum++
-				fmt.Fprintf(b, "%d. %s\n", olNum, InlineMD(block.Runs))
+			depth := block.ListDepth
+			if prevKind != KindListItem {
+				depth = 0
+			} else if depth > len(orderedAtDepth) {
+				depth = len(orderedAtDepth)
+			}
+			oldLen := len(orderedAtDepth)
+			if depth >= oldLen {
+				olNums = append(olNums, 0)
+				orderedAtDepth = append(orderedAtDepth, block.Ordered)
 			} else {
-				b.WriteString("- ")
-				b.WriteString(InlineMD(block.Runs))
-				b.WriteString("\n")
+				olNums = olNums[:depth+1]
+				orderedAtDepth = orderedAtDepth[:depth+1]
+			}
+			if depth >= oldLen || orderedAtDepth[depth] != block.Ordered || (block.Ordered && block.ListStart > 1) {
+				olNums[depth] = max(block.ListStart-1, 0)
+				orderedAtDepth[depth] = block.Ordered
+			}
+			indent := strings.Repeat("  ", depth)
+			if block.Ordered {
+				olNums[depth]++
+				fmt.Fprintf(b, "%s%d. %s\n", indent, olNums[depth], InlineMD(block.Runs))
+			} else {
+				fmt.Fprintf(b, "%s- %s\n", indent, InlineMD(block.Runs))
 			}
 
 		case KindCode:
@@ -296,7 +399,6 @@ func WriteBlocks(b *strings.Builder, blocks []Block) {
 		}
 
 		prevKind = block.Kind
-		prevOrdered = block.Ordered
 	}
 
 	if currentWrap != "" {

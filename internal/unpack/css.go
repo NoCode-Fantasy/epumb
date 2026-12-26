@@ -421,10 +421,10 @@ func matchesChain(parts []selPart, ancestors []ancestor, tag, id string, classes
 
 // style represents the computed formatting of an element.
 type style struct {
-	italic, bold, underline, code bool
-	align                         string
-	size                          float64
-	float, inset, hidden          bool // non-inherited element properties
+	italic, bold, underline, strike, code bool
+	align                                 string
+	size                                  float64
+	float, inset, hidden                  bool // non-inherited element properties
 }
 
 var fontSizeKeywords = map[string]float64{
@@ -494,6 +494,8 @@ func (s *sheet) computeWithAncestors(parent style, ancestors []ancestor, tag, id
 		st.bold = true
 	case "u", "ins":
 		st.underline = true
+	case "s", "del", "strike":
+		st.strike = true
 	case "code", "tt", "kbd", "samp":
 		st.code = true
 	}
@@ -551,8 +553,13 @@ func (s *sheet) computeWithAncestors(parent style, ancestors []ancestor, tag, id
 	if decor != "" {
 		if tag != "a" && strings.Contains(decor, "underline") {
 			st.underline = true
-		} else if strings.Contains(decor, "none") {
+		}
+		if strings.Contains(decor, "line-through") {
+			st.strike = true
+		}
+		if strings.Contains(decor, "none") {
 			st.underline = false
+			st.strike = false
 		}
 	}
 	if val := merged["font-family"]; val != "" && tag != "pre" && tag != "body" {

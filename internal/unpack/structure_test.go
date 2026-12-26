@@ -200,3 +200,15 @@ func TestCalibreBoilerplateTOCPartsRaisedCapAndColspan(t *testing.T) {
 		t.Error("logo.png from removed inner title page should not be extracted")
 	}
 }
+
+func TestShortH1ChapterNotPromotedToPart(t *testing.T) {
+	got, _ := unpackBody(t, `<h1>Short Chapter</h1><p>Only a few words here.</p>`, nil)
+	if !strings.Contains(got, "## Short Chapter\n\nOnly a few words here.") {
+		t.Errorf("short h1 chapter with body text should be ##, got:\n%s", got)
+	}
+
+	partOnly, _ := unpackBody(t, `<h1>Part One</h1><div class="epigraph"><p>Motto.</p></div>`, nil)
+	if !strings.Contains(partOnly, "# Part One\n") {
+		t.Errorf("heading-only h1 page (with epigraph) should stay #, got:\n%s", partOnly)
+	}
+}

@@ -46,9 +46,10 @@ const (
 	RunBreak
 	RunImage
 	RunNote
+	RunLink
 )
 
-// Style is a bitmask of inline formatting flags applied to a RunText span.
+// Style is a bitmask of inline formatting flags applied to a RunText or RunLink span.
 type Style uint8
 
 const (
@@ -57,33 +58,61 @@ const (
 	StyleUnderline
 	StyleSup
 	StyleSub
+	StyleStrike
 )
 
 // Has reports whether flag is set in s.
 func (s Style) Has(flag Style) bool { return s&flag != 0 }
 
-// Run represents a styled inline text span, inline code span, line break, inline image, or footnote reference.
+// Run represents a styled inline text span, inline code span, line break, inline image, footnote reference, or external link.
 type Run struct {
 	Kind  RunKind
 	Style Style
-	Text  string // RunText and RunCode
+	Text  string // RunText, RunCode, and RunLink
 	Src   string // RunImage
 	Alt   string // RunImage
 	Note  string // RunNote
+	URL   string // RunLink
 }
 
 // Block represents a document-level Markdown element.
 type Block struct {
-	Kind    BlockKind
-	Level   int       // heading level (1-3) for KindHeading
-	Wrap    string    // optional container: "", epigraph, quote, center, right
-	Ordered bool      // true for numbered (<ol>) KindListItem blocks
-	Runs    []Run     // inline content for KindHeading, KindParagraph, KindListItem
-	Code    string    // raw text for KindCode
-	Src     string    // image path for KindImage
-	Alt     string    // image alt text for KindImage
-	Rows    [][][]Run // cell runs [row][col] for KindTable
-	Header  bool      // true when Rows[0] is a header row (<th>)
+	Kind      BlockKind
+	Level     int       // heading level (1-3) for KindHeading
+	Wrap      string    // optional container: "", epigraph, quote, center, right
+	Ordered   bool      // true for numbered (<ol>) KindListItem blocks
+	ListStart int       // 0 or 1 = default; > 1 = explicit start on first item of <ol>
+	ListDepth int       // 0 = top-level, 1+ = nested list depth
+	Runs      []Run     // inline content for KindHeading, KindParagraph, KindListItem
+	Code      string    // raw text for KindCode
+	Src       string    // image path for KindImage
+	Alt       string    // image alt text for KindImage
+	Rows      [][][]Run // cell runs [row][col] for KindTable
+	Header    bool      // true when Rows[0] is a header row (<th>)
+}
+
+// IsExternalURL reports whether u is a safe, non-empty external http(s) or mailto URL.
+func IsExternalURL(u string) bool {
+	u = strings.TrimSpace(u)
+	if u == "" {
+		return false
+	}
+	for i := range len(u) {
+		if u[i] <= ' ' || u[i] == 0x7f {
+			return false
+		}
+	}
+	lower := strings.ToLower(u)
+	switch {
+	case strings.HasPrefix(lower, "http://"):
+		return len(u) > len("http://")
+	case strings.HasPrefix(lower, "https://"):
+		return len(u) > len("https://")
+	case strings.HasPrefix(lower, "mailto:"):
+		return len(u) > len("mailto:")
+	default:
+		return false
+	}
 }
 
 // Doc is the full parsed representation of a book.md file.
@@ -101,7 +130,7 @@ func PlainText(runs []Run) string {
 		switch r.Kind {
 		case RunBreak:
 			b.WriteByte(' ')
-		case RunText, RunCode:
+		case RunText, RunCode, RunLink:
 			b.WriteString(r.Text)
 		}
 	}
@@ -211,15 +240,24 @@ func Normalize(runs []Run) []Run {
 			if r.Note == "" {
 				continue
 			}
+		case RunLink:
+			r.URL = strings.TrimSpace(r.URL)
+			if r.URL == "" {
+				continue
+			}
+			r.Text = collapseSpaces(r.Text)
+			if strings.TrimSpace(r.Text) == "" {
+				r.Text = r.URL
+			}
 		}
 		stage1 = appendMerged(stage1, r)
 	}
 
-	// Stage 2: hoist leading/trailing spaces out of styled RunText spans, then
+	// Stage 2: hoist leading/trailing spaces out of styled RunText and RunLink spans, then
 	// Stage 3: re-merge adjacent identical runs so hoisted spaces deduplicate cleanly.
 	out := make([]Run, 0, len(stage1))
 	for _, r := range stage1 {
-		if r.Kind == RunText && r.Style != 0 {
+		if (r.Kind == RunText && r.Style != 0) || r.Kind == RunLink {
 			leadSpace := strings.HasPrefix(r.Text, " ")
 			if leadSpace {
 				r.Text = r.Text[1:]

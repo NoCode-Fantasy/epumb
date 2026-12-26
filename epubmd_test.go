@@ -310,7 +310,7 @@ func validateEPUB3(t *testing.T, epubPath string) map[string][]byte {
 				}
 				if refAttr != "" {
 					for _, a := range n.Attr {
-						if a.Key != refAttr || a.Val == "" || strings.Contains(a.Val, "://") {
+						if a.Key != refAttr || a.Val == "" || strings.Contains(a.Val, "://") || strings.HasPrefix(strings.ToLower(a.Val), "mailto:") {
 							continue
 						}
 						targetFile, frag := epub.Resolve(name, a.Val)
@@ -685,4 +685,63 @@ func TestEndToEndNonFictionAndRTLAndMessyTorture(t *testing.T) {
 			t.Errorf("expected German TOC heading Inhalt:\n%s", files["OEBPS/text/toc.xhtml"])
 		}
 	})
+}
+
+func TestEndToEndNestedFootnotesAndNewFeaturesRoundTrip(t *testing.T) {
+	t.Setenv("SOURCE_DATE_EPOCH", "0")
+	dir := t.TempDir()
+	srcDir := filepath.Join(dir, "src")
+	os.MkdirAll(srcDir, 0o755)
+	os.WriteFile(filepath.Join(srcDir, "book.md"), []byte(`---
+title: Feature Round-Trip
+language: en
+---
+
+## One
+
+See [Example](https://example.com/a(b)) and [Mail](mailto:a@example.com), ~~struck~~ text[^1].
+
+5. Fifth item
+6. Sixth item
+  - Nested bullet
+  - Second nested
+
+[^1]: Outer note referencing nested[^2].
+
+[^2]: Inner nested note.
+`), 0o644)
+
+	ep1 := filepath.Join(dir, "ep1.epub")
+	if _, err := pack.Pack(srcDir, ep1, pack.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	validateEPUB3(t, ep1)
+
+	reWork := filepath.Join(dir, "rework")
+	rep, err := unpack.Unpack(ep1, reWork, unpack.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Footnotes != 2 {
+		t.Fatalf("expected 2 footnotes on re-unpack, got %d", rep.Footnotes)
+	}
+	reMD := readTestFile(t, filepath.Join(reWork, "book.md"))
+	for _, want := range []string{
+		"[Example](https://example.com/a(b))",
+		"[Mail](mailto:a@example.com)",
+		"~~struck~~",
+		"5. Fifth item\n6. Sixth item\n  - Nested bullet\n  - Second nested",
+		"[^1]: Outer note referencing nested[^2].",
+		"[^2]: Inner nested note.",
+	} {
+		if !strings.Contains(reMD, want) {
+			t.Errorf("missing %q in re-unpacked book.md:\n%s", want, reMD)
+		}
+	}
+
+	ep2 := filepath.Join(dir, "ep2.epub")
+	if _, err := pack.Pack(reWork, ep2, pack.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	validateEPUB3(t, ep2)
 }

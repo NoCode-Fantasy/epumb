@@ -4,6 +4,7 @@ package markdown
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -41,7 +42,9 @@ var (
 	noteRefRe  = regexp.MustCompile(`^\[\^([^\]\s]+)\]`)
 	noteDefRe  = regexp.MustCompile(`^\[\^([^\]\s]+)\]:\s*(.*)$`)
 	headRe     = regexp.MustCompile(`^(#{1,3})\s+(.*)$`)
-	olItemRe   = regexp.MustCompile(`^\d+\.\s+(.*)$`)
+	deepHeadRe = regexp.MustCompile(`^(#{4,6})\s+(.*)$`)
+	htmlTagRe  = regexp.MustCompile(`^</?[A-Za-z][A-Za-z0-9]*(?:\s[^>]*)?/?>`)
+	olItemRe   = regexp.MustCompile(`^(\d+)\.\s+(.*)$`)
 	tableSepRe = regexp.MustCompile(`^:?-{3,}:?$`)
 )
 
@@ -56,8 +59,63 @@ func unescapeAlt(s string) string {
 	return b.String()
 }
 
+// parseLink parses `[label](url)` starting at rest[0] == '[', supporting balanced parentheses in url.
+func parseLink(rest string) (label, url string, length int, ok bool) {
+	if len(rest) < 5 || rest[0] != '[' {
+		return "", "", 0, false
+	}
+	i := 1
+	for i < len(rest) {
+		ch := rest[i]
+		if ch == '\n' {
+			return "", "", 0, false
+		}
+		if ch == '\\' && i+1 < len(rest) {
+			i += 2
+			continue
+		}
+		if ch == ']' {
+			break
+		}
+		i++
+	}
+	if i <= 1 || i+2 >= len(rest) || rest[i] != ']' || rest[i+1] != '(' {
+		return "", "", 0, false
+	}
+	label = rest[1:i]
+	uStart := i + 2
+	depth := 1
+	j := uStart
+	for j < len(rest) && depth > 0 {
+		ch := rest[j]
+		if ch <= ' ' || ch == 0x7f {
+			return "", "", 0, false
+		}
+		switch ch {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				url = rest[uStart:j]
+				if url == "" {
+					return "", "", 0, false
+				}
+				return label, url, j + 1, true
+			}
+		}
+		j++
+	}
+	return "", "", 0, false
+}
+
 // ParseInline parses inline Markdown formatting into Runs and reports any unclosed markers.
 func ParseInline(src string) (runs []Run, unbalanced bool) {
+	runs, unbalanced, _ = parseInline(src)
+	return runs, unbalanced
+}
+
+func parseInline(src string) (runs []Run, unbalanced bool, warnings []string) {
 	var style Style
 	var boldDelim, italicDelim byte
 	var text strings.Builder
@@ -84,6 +142,8 @@ func ParseInline(src string) (runs []Run, unbalanced bool) {
 		{"<u>", StyleUnderline, true}, {"</u>", StyleUnderline, false},
 		{"<sup>", StyleSup, true}, {"</sup>", StyleSup, false},
 		{"<sub>", StyleSub, true}, {"</sub>", StyleSub, false},
+		{"<s>", StyleStrike, true}, {"</s>", StyleStrike, false},
+		{"<del>", StyleStrike, true}, {"</del>", StyleStrike, false},
 	}
 
 	for i := 0; i < len(src); {
@@ -181,6 +241,14 @@ func ParseInline(src string) (runs []Run, unbalanced bool) {
 			}
 			continue
 
+		case '~':
+			if len(rest) >= 2 && rest[1] == '~' {
+				flushText()
+				style ^= StyleStrike
+				i += 2
+				continue
+			}
+
 		case '!':
 			if m := imgRe.FindStringSubmatch(rest); m != nil {
 				flushText()
@@ -194,6 +262,25 @@ func ParseInline(src string) (runs []Run, unbalanced bool) {
 				flushText()
 				runs = append(runs, Run{Kind: RunNote, Note: m[1]})
 				i += len(m[0])
+				continue
+			}
+			if label, url, n, ok := parseLink(rest); ok {
+				if IsExternalURL(url) {
+					flushText()
+					s := style
+					if boldDelim != 0 {
+						s |= StyleBold
+					}
+					if italicDelim != 0 {
+						s |= StyleItalic
+					}
+					runs = append(runs, Run{Kind: RunLink, Style: s, Text: unescapeAlt(label), URL: url})
+					i += n
+					continue
+				}
+				warnings = append(warnings, fmt.Sprintf("unsupported link URL %q (only http://, https://, mailto: are supported); kept as plain text", url))
+				text.WriteString(rest[:n])
+				i += n
 				continue
 			}
 
@@ -215,13 +302,19 @@ func ParseInline(src string) (runs []Run, unbalanced bool) {
 			if matched {
 				continue
 			}
+			if m := htmlTagRe.FindString(rest); m != "" {
+				warnings = append(warnings, fmt.Sprintf("unsupported HTML tag %s kept as plain text", m))
+				text.WriteString(m)
+				i += len(m)
+				continue
+			}
 		}
 		text.WriteByte(rest[0])
 		i++
 	}
 
 	flushText()
-	return runs, unbalanced || italicDelim != 0 || boldDelim != 0 || style != 0
+	return runs, unbalanced || italicDelim != 0 || boldDelim != 0 || style != 0, warnings
 }
 
 // ============================================================================
@@ -303,8 +396,10 @@ func startsCodeFence(line string) bool {
 func startsBlockSyntax(line string) bool {
 	if strings.HasPrefix(line, ":::") || startsCodeFence(line) ||
 		line == "---" || line == "* * *" || line == "***" ||
-		strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "|") || olItemRe.MatchString(line) ||
-		(strings.HasPrefix(line, "#") && headRe.MatchString(line)) ||
+		line == ">" || strings.HasPrefix(line, "> ") ||
+		strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "* ") ||
+		strings.HasPrefix(line, "|") || olItemRe.MatchString(line) ||
+		(strings.HasPrefix(line, "#") && (headRe.MatchString(line) || deepHeadRe.MatchString(line))) ||
 		(strings.HasPrefix(line, "[^") && noteDefRe.MatchString(line)) {
 		return true
 	}
@@ -321,20 +416,29 @@ func startsBlockSyntax(line string) bool {
 // ============================================================================
 
 type mdParser struct {
-	doc            Doc
-	wrapStack      []string
-	paraLines      []string
-	paraStartLine  int
-	pendingKind    BlockKind
-	pendingOrdered bool
-	inTable        bool
-	noteID         string
-	noteLines      []string
-	noteStartLine  int
+	doc              Doc
+	wrapStack        []string
+	paraLines        []string
+	paraStartLine    int
+	pendingKind      BlockKind
+	pendingOrdered   bool
+	pendingListStart int
+	pendingListDepth int
+	pendingWrap      string
+	inList           bool
+	lastListDepth    int
+	listKindAtDepth  []bool // true = ol, false = ul
+	inTable          bool
+	noteID           string
+	noteLines        []string
+	noteStartLine    int
 }
 
 func (p *mdParser) parseInline(raw string, lineNum int) []Run {
-	runs, unbalanced := ParseInline(raw)
+	runs, unbalanced, warnings := parseInline(raw)
+	for _, w := range warnings {
+		p.doc.Warn = append(p.doc.Warn, fmt.Sprintf("line %d: %s", lineNum, w))
+	}
 	if unbalanced {
 		p.doc.Warn = append(p.doc.Warn, fmt.Sprintf("line %d: unclosed inline formatting marker", lineNum))
 	}
@@ -365,17 +469,40 @@ func (p *mdParser) flushNote() {
 func (p *mdParser) flushParagraph() {
 	p.flushNote()
 	if len(p.paraLines) == 0 {
+		p.pendingListStart, p.pendingListDepth, p.pendingWrap = 0, 0, ""
 		return
+	}
+	wrap := p.currentWrap()
+	if p.pendingWrap != "" {
+		wrap = p.pendingWrap
 	}
 	if runs := p.parseInline(joinLines(p.paraLines), p.paraStartLine); len(runs) > 0 {
 		p.doc.Blocks = append(p.doc.Blocks, Block{
-			Kind:    p.pendingKind,
-			Ordered: p.pendingOrdered,
-			Wrap:    p.currentWrap(),
-			Runs:    runs,
+			Kind:      p.pendingKind,
+			Ordered:   p.pendingOrdered,
+			ListStart: p.pendingListStart,
+			ListDepth: p.pendingListDepth,
+			Wrap:      wrap,
+			Runs:      runs,
 		})
 	}
 	p.paraLines, p.pendingKind, p.pendingOrdered = nil, KindParagraph, false
+	p.pendingListStart, p.pendingListDepth, p.pendingWrap = 0, 0, ""
+}
+
+func listIndentLevel(raw string) int {
+	spaces := 0
+	for i := range len(raw) {
+		switch raw[i] {
+		case ' ':
+			spaces++
+		case '\t':
+			spaces += 2
+		default:
+			return spaces / 2
+		}
+	}
+	return spaces / 2
 }
 
 func (p *mdParser) addBlock(b Block) {
@@ -432,12 +559,18 @@ func ParseMD(src string) Doc {
 
 		wasInTable := p.inTable
 		p.inTable = false
+		wasInList := p.inList
+		p.inList = false
+		if !wasInList {
+			p.listKindAtDepth = p.listKindAtDepth[:0]
+		}
 
 		switch {
 		case line == "":
 			p.flushParagraph()
 
 		case len(p.paraLines) > 0 && hardBreak(p.paraLines[len(p.paraLines)-1]):
+			p.inList = wasInList
 			p.paraLines = append(p.paraLines, line)
 
 		case startsCodeFence(line):
@@ -479,8 +612,28 @@ func ParseMD(src string) Doc {
 				if runs := p.parseInline(m[2], lineNum); len(runs) > 0 {
 					p.addBlock(Block{Kind: KindHeading, Level: len(m[1]), Runs: runs})
 				}
+			} else if m := deepHeadRe.FindStringSubmatch(line); m != nil {
+				p.doc.Warn = append(p.doc.Warn, fmt.Sprintf("line %d: heading level %d is not supported (max ###); treated as ###", lineNum, len(m[1])))
+				if runs := p.parseInline(m[2], lineNum); len(runs) > 0 {
+					p.addBlock(Block{Kind: KindHeading, Level: 3, Runs: runs})
+				}
 			} else {
+				if p.pendingWrap != "" {
+					p.flushParagraph()
+				}
 				p.appendParaLine(line, lineNum)
+			}
+
+		case line == ">" || strings.HasPrefix(line, "> "):
+			if p.pendingKind != KindParagraph || p.pendingWrap != WrapQuote {
+				p.flushParagraph()
+			}
+			content := strings.TrimSpace(strings.TrimPrefix(line, ">"))
+			if content == "" {
+				p.flushParagraph()
+			} else {
+				p.pendingWrap = WrapQuote
+				p.appendParaLine(content, lineNum)
 			}
 
 		case strings.HasPrefix(line, "[^"):
@@ -488,6 +641,9 @@ func ParseMD(src string) Doc {
 				p.flushParagraph()
 				p.noteID, p.noteLines, p.noteStartLine = m[1], []string{m[2]}, lineNum
 			} else {
+				if p.pendingWrap != "" {
+					p.flushParagraph()
+				}
 				p.appendParaLine(line, lineNum)
 			}
 
@@ -495,19 +651,42 @@ func ParseMD(src string) Doc {
 			if m := imgRe.FindStringSubmatch(line); m != nil && m[0] == line {
 				p.addBlock(Block{Kind: KindImage, Src: m[2], Alt: unescapeAlt(m[1])})
 			} else {
+				if p.pendingWrap != "" {
+					p.flushParagraph()
+				}
 				p.appendParaLine(line, lineNum)
 			}
 
-		case strings.HasPrefix(line, "- "):
+		case strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "* "):
 			p.flushParagraph()
+			depth := 0
+			if wasInList {
+				depth = min(listIndentLevel(rawLine), p.lastListDepth+1)
+			}
+			p.listKindAtDepth = append(p.listKindAtDepth[:min(depth, len(p.listKindAtDepth))], false)
 			p.pendingKind, p.pendingOrdered = KindListItem, false
+			p.pendingListStart, p.pendingListDepth = 0, depth
+			p.inList, p.lastListDepth = true, depth
 			p.paraLines, p.paraStartLine = []string{line[2:]}, lineNum
 
 		case olItemRe.MatchString(line):
 			m := olItemRe.FindStringSubmatch(line)
 			p.flushParagraph()
+			depth := 0
+			if wasInList {
+				depth = min(listIndentLevel(rawLine), p.lastListDepth+1)
+			}
+			start := 0
+			if !wasInList || depth >= len(p.listKindAtDepth) || !p.listKindAtDepth[depth] {
+				if n, err := strconv.Atoi(m[1]); err == nil && n > 1 {
+					start = n
+				}
+			}
+			p.listKindAtDepth = append(p.listKindAtDepth[:min(depth, len(p.listKindAtDepth))], true)
 			p.pendingKind, p.pendingOrdered = KindListItem, true
-			p.paraLines, p.paraStartLine = []string{m[1]}, lineNum
+			p.pendingListStart, p.pendingListDepth = start, depth
+			p.inList, p.lastListDepth = true, depth
+			p.paraLines, p.paraStartLine = []string{m[2]}, lineNum
 
 		case strings.HasPrefix(line, "|"):
 			p.flushParagraph()
@@ -532,6 +711,9 @@ func ParseMD(src string) Doc {
 			}
 
 		default:
+			if p.pendingWrap != "" {
+				p.flushParagraph()
+			}
 			p.appendParaLine(line, lineNum)
 		}
 	}

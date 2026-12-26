@@ -111,6 +111,34 @@ func (p *packer) inlineXHTML(runs []markdown.Run, ch *chapter) string {
 			xml.EscapeText(&b, []byte(r.Text))
 			b.WriteString("</code>")
 
+		case markdown.RunLink:
+			tags := [...]struct {
+				on  bool
+				tag string
+			}{
+				{r.Style.Has(markdown.StyleSup), "sup"},
+				{r.Style.Has(markdown.StyleSub), "sub"},
+				{r.Style.Has(markdown.StyleUnderline), "u"},
+				{r.Style.Has(markdown.StyleStrike), "s"},
+				{r.Style.Has(markdown.StyleBold), "strong"},
+				{r.Style.Has(markdown.StyleItalic), "em"},
+			}
+			for _, t := range tags {
+				if t.on {
+					b.WriteString("<")
+					b.WriteString(t.tag)
+					b.WriteString(">")
+				}
+			}
+			fmt.Fprintf(&b, `<a href="%s">%s</a>`, escapeXML(r.URL), escapeXML(r.Text))
+			for i := len(tags) - 1; i >= 0; i-- {
+				if tags[i].on {
+					b.WriteString("</")
+					b.WriteString(tags[i].tag)
+					b.WriteString(">")
+				}
+			}
+
 		default:
 			tags := [...]struct {
 				on  bool
@@ -119,6 +147,7 @@ func (p *packer) inlineXHTML(runs []markdown.Run, ch *chapter) string {
 				{r.Style.Has(markdown.StyleSup), "sup"},
 				{r.Style.Has(markdown.StyleSub), "sub"},
 				{r.Style.Has(markdown.StyleUnderline), "u"},
+				{r.Style.Has(markdown.StyleStrike), "s"},
 				{r.Style.Has(markdown.StyleBold), "strong"},
 				{r.Style.Has(markdown.StyleItalic), "em"},
 			}
@@ -151,19 +180,19 @@ func (p *packer) chapters() []*chapter {
 	var result []*chapter
 	var cur *chapter
 	currentWrap := ""
-	listTag := "" // "", "ul", or "ol"
+	var listStack []string // active nested list tags ("ul" or "ol"); each level holds an open <li>
 
-	closeList := func() {
-		if listTag != "" {
-			cur.body.WriteString("</")
-			cur.body.WriteString(listTag)
+	closeListsTo := func(target int) {
+		for len(listStack) > target {
+			top := listStack[len(listStack)-1]
+			listStack = listStack[:len(listStack)-1]
+			cur.body.WriteString("</li>\n</")
+			cur.body.WriteString(top)
 			cur.body.WriteString(">\n")
-
-			listTag = ""
 		}
 	}
 	closeContainers := func() {
-		closeList()
+		closeListsTo(0)
 		if currentWrap != "" {
 			cur.body.WriteString("</div>\n")
 			currentWrap = ""
@@ -193,17 +222,6 @@ func (p *packer) chapters() []*chapter {
 			block.Wrap = ""
 		}
 
-		wantList := ""
-		if block.Kind == markdown.KindListItem {
-			if block.Ordered {
-				wantList = "ol"
-			} else {
-				wantList = "ul"
-			}
-		}
-		if wantList != listTag || block.Wrap != currentWrap {
-			closeList()
-		}
 		if block.Wrap != currentWrap {
 			closeContainers()
 			currentWrap = block.Wrap
@@ -212,7 +230,37 @@ func (p *packer) chapters() []*chapter {
 			}
 		}
 
-		p.writeBlock(cur, block, wantList, &listTag)
+		if block.Kind != markdown.KindListItem {
+			closeListsTo(0)
+			p.writeBlock(cur, block)
+			continue
+		}
+
+		wantList := "ul"
+		if block.Ordered {
+			wantList = "ol"
+		}
+		depth := min(block.ListDepth, len(listStack))
+		if depth < len(listStack) {
+			closeListsTo(depth + 1)
+			if listStack[depth] != wantList || (wantList == "ol" && block.ListStart > 1) {
+				closeListsTo(depth)
+			}
+		}
+		if depth == len(listStack) {
+			if len(listStack) > 0 {
+				cur.body.WriteByte('\n')
+			}
+			if wantList == "ol" && block.ListStart > 1 {
+				fmt.Fprintf(&cur.body, "<ol start=\"%d\">\n", block.ListStart)
+			} else {
+				fmt.Fprintf(&cur.body, "<%s>\n", wantList)
+			}
+			listStack = append(listStack, wantList)
+			fmt.Fprintf(&cur.body, "<li>%s", p.inlineXHTML(block.Runs, cur))
+		} else {
+			fmt.Fprintf(&cur.body, "</li>\n<li>%s", p.inlineXHTML(block.Runs, cur))
+		}
 	}
 
 	if cur != nil {
@@ -244,8 +292,8 @@ func (p *packer) chapters() []*chapter {
 	return result
 }
 
-// writeBlock serializes a single Markdown block into XHTML inside chapter ch.
-func (p *packer) writeBlock(ch *chapter, block markdown.Block, wantList string, listTag *string) {
+// writeBlock serializes a single non-list Markdown block into XHTML inside chapter ch.
+func (p *packer) writeBlock(ch *chapter, block markdown.Block) {
 	switch block.Kind {
 	case markdown.KindHeading:
 		if block.Level <= 2 && ch.title == "" {
@@ -255,16 +303,6 @@ func (p *packer) writeBlock(ch *chapter, block markdown.Block, wantList string, 
 
 	case markdown.KindParagraph:
 		fmt.Fprintf(&ch.body, "<p>%s</p>\n", p.inlineXHTML(block.Runs, ch))
-
-	case markdown.KindListItem:
-		if *listTag == "" {
-			ch.body.WriteString("<")
-			ch.body.WriteString(wantList)
-			ch.body.WriteString(">\n")
-
-			*listTag = wantList
-		}
-		fmt.Fprintf(&ch.body, "<li>%s</li>\n", p.inlineXHTML(block.Runs, ch))
 
 	case markdown.KindCode:
 		fmt.Fprintf(&ch.body, "<pre><code>%s</code></pre>\n", strings.ReplaceAll(escapeXML(block.Code), "&#xA;", "\n"))

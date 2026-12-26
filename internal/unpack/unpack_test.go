@@ -405,3 +405,43 @@ func TestUnpackTableOnlyChapterAndUnicodeSceneBreak(t *testing.T) {
 		}
 	}
 }
+
+func TestUnpackCaptionLinksStartListNestedListStrikeAndMathML(t *testing.T) {
+	dir := t.TempDir()
+	inPath := filepath.Join(dir, "rich.epub")
+	outDir := filepath.Join(dir, "out")
+
+	writeTestZip(t, inPath, map[string]string{
+		"META-INF/container.xml": `<container><rootfiles><rootfile full-path="O/b.opf"/></rootfiles></container>`,
+		"O/b.opf": `<package version="3.0"><metadata><dc:title>Rich</dc:title><dc:language>en</dc:language></metadata>
+<manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest>
+<spine><itemref idref="c1"/></spine></package>`,
+		"O/c1.xhtml": `<html><body><h2>One</h2>
+<p>Visit <a href="https://example.com">Example</a>, <s>struck</s>, <span style="text-decoration: line-through">css-struck</span>.</p>
+<p>Formula: <math><msup><mi>x</mi><mn>2</mn></msup></math></p>
+<ol start="5"><li>Five</li><li>Six<ul><li>Sub</li></ul></li></ol>
+<table><caption>Table 1: Data</caption><tr><th>A</th></tr><tr><td>1</td></tr></table>
+</body></html>`,
+	})
+
+	rep, err := Unpack(inPath, outDir, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(rep.Warnings, "\n"), "MathML formula simplified") {
+		t.Errorf("expected MathML warning, got %v", rep.Warnings)
+	}
+	got := readTestFile(t, filepath.Join(outDir, "book.md"))
+	for _, want := range []string{
+		"[Example](https://example.com)",
+		"~~struck~~",
+		"~~css-struck~~",
+		"x<sup>2</sup>",
+		"5. Five\n6. Six\n  - Sub",
+		"Table 1: Data\n\n| A |",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+}

@@ -172,3 +172,12 @@ func TestRunCLI(t *testing.T) {
 		t.Errorf("expected empty stdout on error with -j, got %q", errBuf.String())
 	}
 }
+
+func TestResolveVersion(t *testing.T) {
+	if got := resolveVersion("0.2.4"); got != "0.2.4" {
+		t.Errorf("resolveVersion(\"0.2.4\") = %q, want 0.2.4", got)
+	}
+	if got := resolveVersion("dev"); got == "" {
+		t.Error("resolveVersion(\"dev\") should not be empty")
+	}
+}

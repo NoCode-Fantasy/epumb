@@ -3,6 +3,7 @@ package unpack
 
 import (
 	"epubmd/internal/markdown"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -107,6 +108,8 @@ type walkContext struct {
 	wrap        string
 	inset       bool
 	orderedList bool
+	listDepth   int
+	listStart   *int
 }
 
 type walker struct {
@@ -200,19 +203,30 @@ func (w *walker) paragraph(runs []markdown.Run, ctx walkContext, kind markdown.B
 	}
 	if wrap == markdown.WrapEpigraph && ctx.style.italic {
 		for i := range runs {
-			if runs[i].Kind == markdown.RunText {
+			if runs[i].Kind == markdown.RunText || runs[i].Kind == markdown.RunLink {
 				runs[i].Style &^= markdown.StyleItalic
 			}
 		}
 		runs = markdown.Normalize(runs)
 	}
 
+	var listStart, listDepth int
+	if kind == markdown.KindListItem {
+		listDepth = max(ctx.listDepth-1, 0)
+		if ctx.orderedList && ctx.listStart != nil && *ctx.listStart > 1 {
+			listStart = *ctx.listStart
+			*ctx.listStart = 0
+		}
+	}
+
 	w.blocks = append(w.blocks, unpackBlock{
 		block: markdown.Block{
-			Kind:    kind,
-			Ordered: kind == markdown.KindListItem && ctx.orderedList,
-			Wrap:    wrap,
-			Runs:    runs,
+			Kind:      kind,
+			Ordered:   kind == markdown.KindListItem && ctx.orderedList,
+			ListStart: listStart,
+			ListDepth: listDepth,
+			Wrap:      wrap,
+			Runs:      runs,
 		},
 		fontSize: ctx.style.size,
 	})
@@ -242,6 +256,9 @@ func (w *walker) inline(node *html.Node, ctx walkContext, sup, sub bool, runs *[
 		}
 		if ctx.style.underline {
 			st |= markdown.StyleUnderline
+		}
+		if ctx.style.strike {
+			st |= markdown.StyleStrike
 		}
 		if sup {
 			st |= markdown.StyleSup
@@ -281,6 +298,52 @@ func (w *walker) inline(node *html.Node, ctx walkContext, sup, sub bool, runs *[
 		sup = true
 	case "sub":
 		sub = true
+	case "math":
+		w.unpacker.warnOnce("mathml:"+w.file, "MathML formula simplified to text (unsupported): "+path.Base(w.file))
+	case "msup", "msub":
+		isSup := node.Data == "msup"
+		elemIdx := 0
+		for c := node.FirstChild; c != nil; c = c.NextSibling {
+			childSup, childSub := sup, sub
+			if c.Type == html.ElementNode {
+				elemIdx++
+				if elemIdx == 2 {
+					if isSup {
+						childSup = true
+					} else {
+						childSub = true
+					}
+				}
+			}
+			w.inline(c, ctx, childSup, childSub, runs)
+		}
+		return
+	case "a":
+		if href := strings.TrimSpace(attr(node, "href")); markdown.IsExternalURL(href) {
+			var id string
+			var classes []string
+			var visible bool
+			ctx.style, _, visible, id, classes = w.computeStyle(node, ctx)
+			if !visible {
+				return
+			}
+			if w.pushAncestor(node.Data, id, classes) {
+				defer func() { w.ancestors = w.ancestors[:len(w.ancestors)-1] }()
+			}
+			var childRuns []markdown.Run
+			for c := node.FirstChild; c != nil; c = c.NextSibling {
+				w.inline(c, ctx, sup, sub, &childRuns)
+			}
+			for _, r := range markdown.Normalize(childRuns) {
+				switch r.Kind {
+				case markdown.RunText, markdown.RunCode:
+					*runs = append(*runs, markdown.Run{Kind: markdown.RunLink, Style: r.Style, Text: r.Text, URL: href})
+				default:
+					*runs = append(*runs, r)
+				}
+			}
+			return
+		}
 	}
 
 	parentStyle := ctx.style
@@ -394,8 +457,16 @@ func (w *walker) block(node *html.Node, ctx walkContext) {
 	switch node.Data {
 	case "ol":
 		ctx.orderedList = true
+		ctx.listDepth++
+		start := 0
+		if n, err := strconv.Atoi(strings.TrimSpace(attr(node, "start"))); err == nil && n > 1 {
+			start = n
+		}
+		ctx.listStart = &start
 	case "ul":
 		ctx.orderedList = false
+		ctx.listDepth++
+		ctx.listStart = nil
 	}
 
 	classAttr := attr(node, "class")
@@ -537,6 +608,12 @@ func (w *walker) walkPre(node *html.Node, ctx walkContext) {
 
 // walkListItem flattens <p>-wrapped list content into one item while hoisting non-paragraph blocks.
 func (w *walker) walkListItem(node *html.Node, ctx walkContext) {
+	if ctx.orderedList {
+		if n, err := strconv.Atoi(strings.TrimSpace(attr(node, "value"))); err == nil && n > 1 {
+			v := n
+			ctx.listStart = &v
+		}
+	}
 	var itemRuns, inlineBuf []markdown.Run
 	appendRuns := func(runs []markdown.Run) {
 		if runs = markdown.Normalize(runs); len(runs) > 0 {
@@ -690,6 +767,24 @@ func (w *walker) collectCellRuns(node *html.Node, ctx walkContext, sup, sub bool
 
 // walkTable converts a <table> (direct rows only, skipping hidden rows/cells) into a KindTable block.
 func (w *walker) walkTable(tableNode *html.Node, ctx walkContext) {
+	for c := tableNode.FirstChild; c != nil; c = c.NextSibling {
+		if c.Type == html.ElementNode && c.Data == "caption" {
+			st, _, visible, id, classes := w.computeStyle(c, ctx)
+			if !visible {
+				continue
+			}
+			capCtx := ctx
+			capCtx.style = st
+			pushed := w.pushAncestor(c.Data, id, classes)
+			var capRuns []markdown.Run
+			w.collectCellRuns(c, capCtx, false, false, &capRuns)
+			if pushed {
+				w.ancestors = w.ancestors[:len(w.ancestors)-1]
+			}
+			w.paragraph(capRuns, capCtx, markdown.KindParagraph)
+		}
+	}
+
 	var rows [][][]markdown.Run
 	hasHeader := false
 	for _, rowNode := range collectTableRows(tableNode) {

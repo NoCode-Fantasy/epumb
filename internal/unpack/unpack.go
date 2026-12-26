@@ -131,9 +131,20 @@ type unpacker struct {
 	usedNames  map[string]bool
 	unknown    map[string]*classStat
 	warn       []string
+	warned     map[string]bool
 	noteRefs   map[*html.Node]string // <a> element -> footnote ID
 	noteBodies map[*html.Node]bool   // target footnote blocks (skipped in main body flow)
 	noteList   []footnoteItem
+}
+
+func (u *unpacker) warnOnce(key, msg string) {
+	if u.warned == nil {
+		u.warned = map[string]bool{}
+	}
+	if !u.warned[key] {
+		u.warned[key] = true
+		u.warn = append(u.warn, msg)
+	}
 }
 
 func (u *unpacker) sheetFor(filePath string) *sheet {

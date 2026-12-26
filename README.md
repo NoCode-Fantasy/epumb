@@ -56,7 +56,7 @@ task release VERSION=0.2.2  # build zipped release binaries in dist/
 ```sh
 epubmd unpack [options] book.epub [output_dir]        # default: <stem> (or <name>_md if extensionless)
 epubmd pack   [options] dir|archive.zip [output.epub] # default: <abs_input>.clean.epub (single-folder .zip ok)
-epubmd version                                        # defaults to 0.2.0 (-ldflags="-X main.version=...")
+epubmd version                                        # defaults to dev (with VCS rev; override with -ldflags="-X main.version=...")
 ```
 
 Flags may appear before or after positional arguments (`parseArgs` continues parsing past paths).
@@ -93,15 +93,17 @@ Environment:
 | Trailing `\` | Hard line break (`<br/>`) |
 | `_italic_`, `**bold**` / `__bold__` | Italic / bold (`*italic*` emitted intraword so `snake_case` stays intact) |
 | `` `code` `` | Inline code (multi-backtick fences supported) |
-| `<u>`, `<sup>`, `<sub>` | Underline, superscript, subscript |
+| `[text](url)` | External link (`http://`, `https://`, `mailto:`) |
+| `<u>`, `<sup>`, `<sub>`, `~~strike~~` | Underline, superscript, subscript, strikethrough (`<s>`/`<del>`) |
 | `* * *` | Scene break |
 | `---` (in body) | Explicit XHTML file split |
 | `::: epigraph` ... `:::` | Fenced container (`epigraph`, `quote`, `center`, `right`) |
+| `> text` | Quote block (`::: quote`) |
 | ```` ``` ```` ... ```` ``` ```` | Fenced code block (`<pre><code>`) |
 | `![alt](images/x.jpg)` | Image (standalone block or inline) |
 | `text[^1]` and `[^1]: note` | Footnote ref & definition (supports multi-line indented continuation, inline styles, images, code, flattened tables) |
-| `- item` / `1. item` | Unordered (`<ul>`) / ordered (`<ol>`) flat lists |
-| `\| a \| b \|` | Table row (`\| --- \|` marks header row; supports escaped `\|` and pipes inside `` `code` ``) |
+| `- item` / `* item` / `1. item` | Unordered (`<ul>`) / ordered (`<ol>`, including `start="N"`) and nested lists |
+| `\| a \| b \|` | Table row (`\| --- \|` marks header row; supports escaped `\|` and pipes inside `` `code` ``; `<caption>` extracted as paragraph) |
 
 ---
 
@@ -178,6 +180,7 @@ internal/pack/
 | LTR and RTL + explicit LTR-on-RTL override | Obfuscated fonts (IDPF/Adobe allowed, skipped on extract) |
 | DC, EPUB 3, Calibre, `schema:*`, `a11y:*` metadata | Publisher custom CSS, fixed-layout, JS, audio/video, MathML |
 | 2-level TOC (`#`, `##`) + in-page `###` | TOC deeper than 2 levels |
-| Footnotes, flat lists, tables, code, containers | Nested lists (flattened on unpack), arbitrary internal hyperlinks |
+| Footnotes, nested/ordered lists, tables, code, containers | Arbitrary internal hyperlinks |
+| External links (`http(s)`/`mailto`), strikethrough, `<caption>` | MathML (simplified to text with warning) |
 | Images, cover, optional JPEG recompression, fonts | `<figure>`/`<figcaption>` syntax (kept as image + paragraph) |
 | Landmarks, ARIA roles, reproducible builds | External Java `epubcheck` runner (Go validator runs in tests) |

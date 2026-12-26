@@ -407,3 +407,23 @@ func TestCalibreIndexSplitFootnotesAndDLBacklink(t *testing.T) {
 		t.Errorf("dangling Notes heading or [←1] backlink leaked into book.md:\n%s", got)
 	}
 }
+
+func TestNestedFootnotesPreserved(t *testing.T) {
+	got, _ := unpackBody(t, `<h2>Chapter</h2>
+<p>Body text<sup><a epub:type="noteref" role="doc-noteref" id="ref1" href="#fn1">1</a></sup>.</p>
+<aside epub:type="footnote" role="doc-footnote" id="fn1"><p><a href="#ref1">1</a>. Outer note<sup><a epub:type="noteref" role="doc-noteref" id="ref2" href="#fn2">2</a></sup>.</p></aside>
+<aside epub:type="footnote" role="doc-footnote" id="fn2"><p><a href="#ref2">2</a>. Inner note.</p></aside>`, nil)
+
+	for _, want := range []string{
+		"Body text[^1].",
+		"[^1]: Outer note[^2].",
+		"[^2]: Inner note.",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "Inner note.\n\n[^1]") {
+		t.Errorf("inner footnote leaked into chapter body:\n%s", got)
+	}
+}

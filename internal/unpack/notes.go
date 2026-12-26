@@ -106,13 +106,17 @@ func (u *unpacker) findNotes(docs map[string]*html.Node) {
 // Note Target Heuristics
 // ============================================================================
 
-func (u *unpacker) isInsideNote(node *html.Node) bool {
+func (u *unpacker) enclosingNote(node *html.Node) *html.Node {
 	for cur := node; cur != nil; cur = cur.Parent {
 		if u.noteBodies[cur] {
-			return true
+			return cur
 		}
 	}
-	return false
+	return nil
+}
+
+func (u *unpacker) isInsideNote(node *html.Node) bool {
+	return u.enclosingNote(node) != nil
 }
 
 func hasAncestor(node, ancestor *html.Node) bool {
@@ -261,7 +265,7 @@ func blockHasBacklinkTo(targetBlock, anchor *html.Node, targetFile, sourceFile s
 
 // resolveNoteTarget checks whether anchor is a footnote reference and returns its enclosing target block.
 func (u *unpacker) resolveNoteTarget(anchor *html.Node, filePath string, ctx *noteContext) (string, *html.Node) {
-	if anchor.Type != html.ElementNode || anchor.Data != "a" || u.isInsideNote(anchor) {
+	if anchor.Type != html.ElementNode || anchor.Data != "a" {
 		return "", nil
 	}
 
@@ -271,6 +275,21 @@ func (u *unpacker) resolveNoteTarget(anchor *html.Node, filePath string, ctx *no
 	}
 
 	isExplicitNoteRef := hasAttrToken(anchor, "epub:type", "noteref") || hasAttrToken(anchor, "role", "doc-noteref")
+	if enc := u.enclosingNote(anchor); enc != nil {
+		if bl := findLeadingBacklink(enc); bl != nil && hasAncestor(anchor, bl) {
+			return "", nil
+		}
+	} else if !isExplicitNoteRef && isExplicitNoteContainer(anchor) {
+		for cur := anchor.Parent; cur != nil && cur.Data != "body"; cur = cur.Parent {
+			if cur.Type == html.ElementNode && blockTags[cur.Data] && isExplicitNoteContainer(cur) {
+				if bl := findLeadingBacklink(cur); bl != nil && hasAncestor(anchor, bl) {
+					return "", nil
+				}
+				break
+			}
+		}
+	}
+
 	if !isExplicitNoteRef {
 		if !noteLinkTextRe.MatchString(textOf(anchor)) {
 			return "", nil
@@ -310,6 +329,11 @@ func (u *unpacker) resolveNoteTarget(anchor *html.Node, filePath string, ctx *no
 	}
 
 	if !isExplicitNoteRef && !isExplicitNoteContainer(targetBlock) {
+		if u.isInsideNote(anchor) {
+			if !blockHasNoteToken(targetBlock, targetFile, fragment) {
+				return "", nil
+			}
+		}
 		if ctx.spineIndex[targetFile] < ctx.spineIndex[filePath] {
 			return "", nil
 		}

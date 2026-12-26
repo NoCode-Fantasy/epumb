@@ -481,3 +481,45 @@ line 2
 		}
 	}
 }
+
+func TestPackNestedListsStartLinksAndStrike(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "src")
+	os.MkdirAll(src, 0o755)
+	os.WriteFile(filepath.Join(src, "book.md"), []byte(`---
+title: Lists & Links
+language: en
+---
+
+## One
+
+See [Site](https://example.com) and ~~old~~.
+
+5. Five
+  - Sub A
+  - Sub B
+6. Six
+`), 0o644)
+
+	out := filepath.Join(dir, "out.epub")
+	if _, err := Pack(src, out, Options{}); err != nil {
+		t.Fatal(err)
+	}
+	zr, err := zip.OpenReader(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zr.Close()
+
+	ch := readEntry(t, zr, "OEBPS/text/ch001.xhtml")
+	for _, want := range []string{
+		`<a href="https://example.com">Site</a>`,
+		`<s>old</s>`,
+		`<ol start="5">`,
+		"<li>Five\n<ul>\n<li>Sub A</li>\n<li>Sub B</li>\n</ul>\n</li>\n<li>Six</li>\n</ol>",
+	} {
+		if !strings.Contains(ch, want) {
+			t.Errorf("missing %q in ch001.xhtml:\n%s", want, ch)
+		}
+	}
+}

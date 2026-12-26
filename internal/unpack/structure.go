@@ -19,7 +19,7 @@ func hasInlineStyle(runs []markdown.Run) bool {
 		switch r.Kind {
 		case markdown.RunCode, markdown.RunImage, markdown.RunNote:
 			return true
-		case markdown.RunText:
+		case markdown.RunText, markdown.RunLink:
 			if r.Style != 0 {
 				return true
 			}
@@ -33,7 +33,7 @@ func hasInlineStyle(runs []markdown.Run) bool {
 func stripUniformBold(runs []markdown.Run) []markdown.Run {
 	hasText, allBold := false, true
 	for _, r := range runs {
-		if r.Kind == markdown.RunText && strings.TrimSpace(r.Text) != "" {
+		if (r.Kind == markdown.RunText || r.Kind == markdown.RunLink) && strings.TrimSpace(r.Text) != "" {
 			hasText = true
 			if !r.Style.Has(markdown.StyleBold) {
 				allBold = false
@@ -46,7 +46,7 @@ func stripUniformBold(runs []markdown.Run) []markdown.Run {
 	}
 	out := slices.Clone(runs)
 	for i := range out {
-		if out[i].Kind == markdown.RunText {
+		if out[i].Kind == markdown.RunText || out[i].Kind == markdown.RunLink {
 			out[i].Style &^= markdown.StyleBold
 		}
 	}
@@ -104,6 +104,23 @@ func hasAnyImage(blocks []markdown.Block) bool {
 	return false
 }
 
+func hasBodyContent(blocks []markdown.Block) bool {
+	if hasAnyImage(blocks) {
+		return true
+	}
+	for _, b := range blocks {
+		switch b.Kind {
+		case markdown.KindImage, markdown.KindTable, markdown.KindCode, markdown.KindListItem:
+			return true
+		case markdown.KindParagraph:
+			if b.Wrap != markdown.WrapEpigraph && strings.TrimSpace(markdown.PlainText(b.Runs)) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // ============================================================================
 // Section Headings
 // ============================================================================
@@ -112,7 +129,7 @@ func hasAnyImage(blocks []markdown.Block) bool {
 // merges consecutive split headings, and moves the heading to the top when appropriate.
 func (u *unpacker) sectionHeading(ubs []unpackBlock, tocLabel string, isTOCPart bool) []markdown.Block {
 	lang := u.book.MetaValue("language")
-	isShortPage := textRuneCount(unpackBlocksToBlocks(ubs)) < 200
+	isHeadingOnlyPage := !hasBodyContent(unpackBlocksToBlocks(ubs))
 	firstIdx := slices.IndexFunc(ubs, func(ub unpackBlock) bool { return ub.block.Kind == markdown.KindHeading })
 
 	seenH1 := false
@@ -127,7 +144,7 @@ func (u *unpacker) sectionHeading(ubs []unpackBlock, tocLabel string, isTOCPart 
 		case isTOCPart && i == firstIdx:
 			seenH1 = seenH1 || ubs[i].block.Level == 1
 			ubs[i].block.Level = 1
-		case ubs[i].block.Level == 1 && isShortPage:
+		case ubs[i].block.Level == 1 && isHeadingOnlyPage:
 			seenH1 = true
 		case ubs[i].block.Level <= 2:
 			seenH1 = seenH1 || ubs[i].block.Level == 1
@@ -164,14 +181,13 @@ func (u *unpacker) sectionHeading(ubs []unpackBlock, tocLabel string, isTOCPart 
 		}
 		switch {
 		case cand >= 0:
-			level := 2
-			if (isShortPage && tocLabel != "") || isTOCPart {
-				level = 1
-			}
 			blocks[cand] = markdown.Block{
 				Kind:  markdown.KindHeading,
-				Level: level,
+				Level: 2,
 				Runs:  stripUniformBold(blocks[cand].Runs),
+			}
+			if isTOCPart || (tocLabel != "" && !hasBodyContent(blocks)) {
+				blocks[cand].Level = 1
 			}
 			firstIdx = cand
 		case tocLabel != "" && (textRuneCount(blocks) > 0 || hasAnyImage(blocks)):
