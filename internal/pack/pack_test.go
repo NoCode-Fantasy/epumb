@@ -475,7 +475,7 @@ line 2
 	report.RecompressedImages = 1
 	report.Warnings = []string{"sample warning"}
 	report.WriteSummary(&summary)
-	for _, want := range []string{"1 chapter files, 1 images", "1 images recompressed at quality 80", "warning: sample warning"} {
+	for _, want := range []string{"Packed -> ", "1 chapters, 1 images, 0 fonts", "1 recompressed (quality 80)", "Warnings (1):\n  - sample warning"} {
 		if !strings.Contains(summary.String(), want) {
 			t.Errorf("WriteSummary missing %q:\n%s", want, summary.String())
 		}

@@ -3,6 +3,8 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/xml"
 	"epubmd/internal/epub"
 	"epubmd/internal/pack"
@@ -443,9 +445,15 @@ func TestEndToEndFictionRoundTripAndReproducible(t *testing.T) {
 		"OEBPS/ep.xhtml": `<html><body><h2>Epilogue</h2><p>The end.</p></body></html>`,
 	})
 
-	if _, err := unpack.Unpack(inEPUB, workDir, unpack.Options{Fonts: true}); err != nil {
+	if _, err := unpack.Unpack(inEPUB, workDir, unpack.Options{Fonts: true, Version: "0.2.1"}); err != nil {
 		t.Fatal(err)
 	}
+	rawIn, err := os.ReadFile(inEPUB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inSum := sha256.Sum256(rawIn)
+	wantInSHA := hex.EncodeToString(inSum[:])
 	md := readTestFile(t, filepath.Join(workDir, "book.md"))
 	for _, want := range []string{
 		"# Part I\n",
@@ -457,6 +465,8 @@ func TestEndToEndFictionRoundTripAndReproducible(t *testing.T) {
 		"# Epilogue\n",
 		"[^1]: Important footnote.",
 		"a11y:certifiedBy: Example",
+		"epubmd_version: 0.2.1",
+		"epubmd_source_sha256: " + wantInSHA,
 	} {
 		if !strings.Contains(md, want) {
 			t.Errorf("missing %q in book.md:\n%s", want, md)
@@ -464,7 +474,7 @@ func TestEndToEndFictionRoundTripAndReproducible(t *testing.T) {
 	}
 
 	for _, out := range []string{out1, out2} {
-		if _, err := pack.Pack(workDir, out, pack.Options{}); err != nil {
+		if _, err := pack.Pack(workDir, out, pack.Options{Version: "0.2.2"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -490,9 +500,24 @@ func TestEndToEndFictionRoundTripAndReproducible(t *testing.T) {
 		reopened.MetaValue("series") != "The Stormlight Archive" ||
 		reopened.MetaValue("a11y:certifiedBy") != "Example" ||
 		reopened.MetaValue("schema:accessMode") != "textual" ||
+		reopened.MetaValue("epubmd_version") != "0.2.2" ||
+		reopened.MetaValue("epubmd_source_sha256") != wantInSHA ||
 		!slices.Equal(reopened.Meta["author"], []string{"Brandon Sanderson", "Co-Author"}) ||
 		!slices.Equal(reopened.Meta["tags"], []string{"Fantasy", "Epic Fantasy"}) {
 		t.Errorf("metadata round-trip mismatch: %+v", reopened.Meta)
+	}
+
+	// Re-unpacking the packed EPUB overwrites provenance keys cleanly instead of duplicating them.
+	reunpackedDir := filepath.Join(dir, "work_reunpack")
+	if _, err := unpack.Unpack(out1, reunpackedDir, unpack.Options{Version: "0.2.3"}); err != nil {
+		t.Fatal(err)
+	}
+	reMD := readTestFile(t, filepath.Join(reunpackedDir, "book.md"))
+	if strings.Count(reMD, "epubmd_version:") != 1 || !strings.Contains(reMD, "epubmd_version: 0.2.3\n") {
+		t.Errorf("expected single overwritten epubmd_version on re-unpack:\n%s", reMD)
+	}
+	if strings.Count(reMD, "epubmd_source_sha256:") != 1 {
+		t.Errorf("expected single overwritten epubmd_source_sha256 on re-unpack:\n%s", reMD)
 	}
 }
 

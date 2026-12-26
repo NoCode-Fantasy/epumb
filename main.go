@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"epubmd/internal/pack"
 	"epubmd/internal/unpack"
 	"errors"
@@ -28,15 +29,17 @@ unpack options:
   -keep-all              keep pages normally filtered out as non-book matter
   -no-small-images       skip small decorative images
   -fonts                 extract embedded fonts into fonts/ directory
+  -j                     write summary as JSON to stdout
 
 pack options:
   -jpeg-quality N        recompress JPEGs at quality N (1-95, lossy; default: untouched)
+  -j                     write summary as JSON to stdout
 `
 
 var errUsage = errors.New("invalid usage")
 
 func main() {
-	err := run(os.Args[1:])
+	err := run(os.Args[1:], os.Stdout)
 	switch {
 	case errors.Is(err, errUsage):
 		fmt.Fprintf(os.Stderr, "%v\n\n%s", err, usage)
@@ -104,7 +107,14 @@ func parseArgs(flags *flag.FlagSet, args []string) (inputPath, outputPath string
 // Subcommand Dispatch
 // ============================================================================
 
-func run(args []string) error {
+func writeJSON(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	enc.SetEscapeHTML(false)
+	return enc.Encode(v)
+}
+
+func run(args []string, stdout io.Writer) error {
 	if len(args) == 0 {
 		return errUsage
 	}
@@ -115,25 +125,25 @@ func run(args []string) error {
 
 	switch command {
 	case "help", "-h", "--help":
-		fmt.Print(usage)
+		fmt.Fprint(stdout, usage)
 		return nil
 
 	case "version", "-version", "--version":
-		fmt.Println("epubmd", version)
+		fmt.Fprintln(stdout, "epubmd", version)
 		return nil
 
 	case "unpack":
-		err := runUnpack(flags, args[1:])
+		err := runUnpack(flags, args[1:], stdout)
 		if errors.Is(err, flag.ErrHelp) {
-			fmt.Print(usage)
+			fmt.Fprint(stdout, usage)
 			return nil
 		}
 		return err
 
 	case "pack":
-		err := runPack(flags, args[1:])
+		err := runPack(flags, args[1:], stdout)
 		if errors.Is(err, flag.ErrHelp) {
-			fmt.Print(usage)
+			fmt.Fprint(stdout, usage)
 			return nil
 		}
 		return err
@@ -159,13 +169,14 @@ func parseClassMap(raw string) (map[string]string, error) {
 }
 
 // runUnpack executes the "unpack" subcommand with default output dir derivation.
-func runUnpack(flags *flag.FlagSet, args []string) error {
-	var options unpack.Options
+func runUnpack(flags *flag.FlagSet, args []string, stdout io.Writer) error {
+	options := unpack.Options{Version: version}
 
 	classMapFlag := flags.String("map", "", "")
 	flags.BoolVar(&options.KeepAll, "keep-all", false, "")
 	flags.BoolVar(&options.NoSmall, "no-small-images", false, "")
 	flags.BoolVar(&options.Fonts, "fonts", false, "")
+	jsonOut := flags.Bool("j", false, "")
 
 	inputPath, outputDir, err := parseArgs(flags, args)
 	if err != nil {
@@ -190,14 +201,18 @@ func runUnpack(flags *flag.FlagSet, args []string) error {
 	if err != nil {
 		return err
 	}
-	report.WriteSummary(os.Stdout)
+	if *jsonOut {
+		return writeJSON(stdout, report)
+	}
+	report.WriteSummary(stdout)
 	return nil
 }
 
 // runPack executes the "pack" subcommand with quality validation and default output path derivation.
-func runPack(flags *flag.FlagSet, args []string) error {
-	var options pack.Options
+func runPack(flags *flag.FlagSet, args []string, stdout io.Writer) error {
+	options := pack.Options{Version: version}
 	flags.IntVar(&options.JPEGQuality, "jpeg-quality", 0, "")
+	jsonOut := flags.Bool("j", false, "")
 
 	inputPath, outputPath, err := parseArgs(flags, args)
 	if err != nil {
@@ -225,6 +240,9 @@ func runPack(flags *flag.FlagSet, args []string) error {
 	if err != nil {
 		return err
 	}
-	report.WriteSummary(os.Stdout)
+	if *jsonOut {
+		return writeJSON(stdout, report)
+	}
+	report.WriteSummary(stdout)
 	return nil
 }

@@ -28,30 +28,50 @@ import (
 
 // Options configures EPUB packing behavior.
 type Options struct {
-	JPEGQuality int // 0 leaves JPEG images untouched (lossless)
+	JPEGQuality int    // 0 leaves JPEG images untouched (lossless)
+	Version     string // epubmd version recorded in content.opf
 }
 
 // Report summarizes the outcome of a Pack run.
 type Report struct {
-	OutputPath         string
-	SizeBytes          int64
-	Chapters           int
-	Images             int
-	Fonts              int
-	JPEGQuality        int
-	RecompressedImages int
-	Warnings           []string
+	Version            string   `json:"version,omitempty"`
+	SourceSHA256       string   `json:"source_sha256,omitempty"`
+	OutputPath         string   `json:"output_path"`
+	SizeBytes          int64    `json:"size_bytes"`
+	Chapters           int      `json:"chapters"`
+	Images             int      `json:"images"`
+	Fonts              int      `json:"fonts"`
+	JPEGQuality        int      `json:"jpeg_quality,omitempty"`
+	RecompressedImages int      `json:"recompressed_images,omitempty"`
+	Warnings           []string `json:"warnings,omitempty"`
 }
 
-// WriteSummary formats a human-readable pack summary to w.
-func (r *Report) WriteSummary(w io.Writer) {
-	fmt.Fprintf(w, "%s: %.2f MB, %d chapter files, %d images, %d fonts\n",
-		r.OutputPath, float64(r.SizeBytes)/1e6, r.Chapters, r.Images, r.Fonts)
-	if r.JPEGQuality > 0 {
-		fmt.Fprintf(w, "%d images recompressed at quality %d\n", r.RecompressedImages, r.JPEGQuality)
+func formatSize(n int64) string {
+	switch {
+	case n >= 1e6:
+		return fmt.Sprintf("%.2f MB", float64(n)/1e6)
+	case n >= 1e3:
+		return fmt.Sprintf("%.1f KB", float64(n)/1e3)
+	default:
+		return fmt.Sprintf("%d B", n)
 	}
-	for _, msg := range r.Warnings {
-		fmt.Fprintln(w, "warning:", msg)
+}
+
+// WriteSummary formats a deterministic human-readable pack summary to w.
+func (r *Report) WriteSummary(w io.Writer) {
+	fmt.Fprintf(w, "Packed -> %s (%s)\n", r.OutputPath, formatSize(r.SizeBytes))
+	fmt.Fprintf(w, "  Content : %d chapters, %d images, %d fonts\n", r.Chapters, r.Images, r.Fonts)
+	if r.JPEGQuality > 0 {
+		fmt.Fprintf(w, "  JPEG    : %d recompressed (quality %d)\n", r.RecompressedImages, r.JPEGQuality)
+	}
+	if r.SourceSHA256 != "" {
+		fmt.Fprintf(w, "  Source  : sha256:%s\n", r.SourceSHA256)
+	}
+	if len(r.Warnings) > 0 {
+		fmt.Fprintf(w, "\nWarnings (%d):\n", len(r.Warnings))
+		for _, msg := range r.Warnings {
+			fmt.Fprintf(w, "  - %s\n", msg)
+		}
 	}
 }
 
@@ -260,6 +280,9 @@ func Pack(inputPath, outputPath string, opt Options) (*Report, error) {
 
 	p := newPacker(markdown.ParseMD(string(mdBytes)))
 	meta := p.doc.Meta
+	if opt.Version != "" {
+		meta.Set("epubmd_version", opt.Version)
+	}
 
 	title := meta.Get("title")
 	if title == "" {
@@ -355,6 +378,8 @@ func Pack(inputPath, outputPath string, opt Options) (*Report, error) {
 	}
 
 	return &Report{
+		Version:            opt.Version,
+		SourceSHA256:       meta.Get("epubmd_source_sha256"),
 		OutputPath:         outputPath,
 		SizeBytes:          sizeBytes,
 		Chapters:           len(chapters),

@@ -69,12 +69,14 @@ Flags may appear before or after positional arguments (`parseArgs` continues par
 | `-keep-all` | `false` | Keep boilerplate pages (TOC, copyright, title page, author bio) in `book.md` instead of `removed.md` |
 | `-no-small-images` | `false` | Skip decorative images with height <= 80 px |
 | `-fonts` | `false` | Extract un-obfuscated embedded fonts to `fonts/` |
+| `-j` | `false` | Write deterministic JSON summary to stdout (errors still go to stderr) |
 
 ### `pack` flags
 
 | Flag | Default | Behavior |
 |---|---|---|
 | `-jpeg-quality N` | `0` (off) | Lossy JPEG recompression (`1`-`95`; `75`-`85` recommended) |
+| `-j` | `false` | Write deterministic JSON summary to stdout (errors still go to stderr) |
 
 Environment:
 - `SOURCE_DATE_EPOCH`: Unix timestamp written to `dcterms:modified` for byte-for-byte reproducible EPUB output.
@@ -85,7 +87,7 @@ Environment:
 
 | Syntax | Meaning |
 |---|---|
-| Leading `---` ... `---` | YAML frontmatter: `title`, `subtitle`, `author`, `contributor`, `language`, `direction`, `series`, `series_index`, `publisher`, `date`, `identifier`, `identifiers`, `rights`, `source`, `type`, `format`, `relation`, `coverage`, `tags`, `description`, `cover`, plus preserved `schema:*`, `a11y:*`, `dcterms:*`, `calibre:*`, etc. |
+| Leading `---` ... `---` | YAML frontmatter: `title`, `subtitle`, `author`, `contributor`, `language`, `direction`, `series`, `series_index`, `publisher`, `date`, `identifier`, `identifiers`, `rights`, `source`, `type`, `format`, `relation`, `coverage`, `tags`, `description`, `cover`, `epubmd_version`, `epubmd_source_sha256`, plus preserved `schema:*`, `a11y:*`, `dcterms:*`, `calibre:*`, etc. |
 | `#` / `##` / `###` | Part (new file) / Chapter (new file) / Subheading (in-page). Inline formatting preserved. |
 | Blank line | Paragraph break |
 | Trailing `\` | Hard line break (`<br/>`) |

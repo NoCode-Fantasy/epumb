@@ -3,6 +3,8 @@ package unpack
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"epubmd/internal/epub"
 	"epubmd/internal/markdown"
 	"fmt"
@@ -32,6 +34,7 @@ type Options struct {
 	KeepAll bool
 	NoSmall bool
 	Fonts   bool
+	Version string
 }
 
 // ValidActions lists all valid action names accepted by -map class=action.
@@ -42,43 +45,64 @@ var ValidActions = map[string]bool{
 
 // UnknownClass records a CSS class used in the book without a stylesheet definition.
 type UnknownClass struct {
-	Name   string
-	Count  int
-	Sample string
+	Name   string `json:"name"`
+	Count  int    `json:"count"`
+	Sample string `json:"sample"`
 }
 
 // Report summarizes the outcome of an Unpack run.
 type Report struct {
-	MarkdownPath   string
-	Parts          int
-	Chapters       int
-	SceneBreaks    int
-	Footnotes      int
-	Images         int
-	Fonts          int
-	RemovedPages   []string
-	UnknownClasses []UnknownClass
-	Warnings       []string
+	Version        string         `json:"version,omitempty"`
+	SourceSHA256   string         `json:"source_sha256,omitempty"`
+	MarkdownPath   string         `json:"markdown_path"`
+	Parts          int            `json:"parts"`
+	Chapters       int            `json:"chapters"`
+	SceneBreaks    int            `json:"scene_breaks"`
+	Footnotes      int            `json:"footnotes"`
+	Images         int            `json:"images"`
+	Fonts          int            `json:"fonts"`
+	RemovedPages   []string       `json:"removed_pages,omitempty"`
+	UnknownClasses []UnknownClass `json:"unknown_classes,omitempty"`
+	Warnings       []string       `json:"warnings,omitempty"`
 }
 
-// WriteSummary formats a human-readable unpack summary to w.
+// WriteSummary formats a deterministic human-readable unpack summary to w.
 func (r *Report) WriteSummary(w io.Writer) {
-	fmt.Fprintf(w, "%s: %d parts (#), %d chapters (##), %d scene breaks, %d footnotes, %d images, %d fonts\n",
-		r.MarkdownPath, r.Parts, r.Chapters, r.SceneBreaks, r.Footnotes, r.Images, r.Fonts)
-
-	if len(r.RemovedPages) > 0 {
-		fmt.Fprintf(w, "pages moved to removed.md: %s\n", strings.Join(r.RemovedPages, ", "))
+	fmt.Fprintf(w, "Unpacked -> %s\n", r.MarkdownPath)
+	fmt.Fprintf(w, "  Structure : %d parts (#), %d chapters (##), %d scene breaks, %d footnotes\n",
+		r.Parts, r.Chapters, r.SceneBreaks, r.Footnotes)
+	fmt.Fprintf(w, "  Assets    : %d images, %d fonts\n", r.Images, r.Fonts)
+	if r.SourceSHA256 != "" {
+		fmt.Fprintf(w, "  Source    : sha256:%s\n", r.SourceSHA256)
 	}
 
-	if len(r.UnknownClasses) > 0 {
-		fmt.Fprintln(w, "CSS classes with no stylesheet definition (use -map if they carry meaning):")
-		for _, cls := range r.UnknownClasses {
-			fmt.Fprintf(w, "  %-22s %4d×  %q\n", cls.Name, cls.Count, cls.Sample)
+	if len(r.RemovedPages) > 0 {
+		removedPath := "removed.md"
+		if r.MarkdownPath != "" {
+			removedPath = filepath.Join(filepath.Dir(r.MarkdownPath), "removed.md")
+		}
+		fmt.Fprintf(w, "\nRemoved -> %s (%d pages):\n", removedPath, len(r.RemovedPages))
+		for _, page := range r.RemovedPages {
+			fmt.Fprintf(w, "  - %s\n", page)
 		}
 	}
 
-	for _, msg := range r.Warnings {
-		fmt.Fprintln(w, "warning:", msg)
+	if len(r.UnknownClasses) > 0 {
+		fmt.Fprintln(w, "\nUnstyled CSS classes (kept as plain text; use -map to style/drop):")
+		maxName := 0
+		for _, cls := range r.UnknownClasses {
+			maxName = max(maxName, len(cls.Name))
+		}
+		for _, cls := range r.UnknownClasses {
+			fmt.Fprintf(w, "  %-*s  %4dx  %q\n", maxName, cls.Name, cls.Count, cls.Sample)
+		}
+	}
+
+	if len(r.Warnings) > 0 {
+		fmt.Fprintf(w, "\nWarnings (%d):\n", len(r.Warnings))
+		for _, msg := range r.Warnings {
+			fmt.Fprintf(w, "  - %s\n", msg)
+		}
 	}
 }
 
@@ -119,6 +143,20 @@ func (u *unpacker) sheetFor(filePath string) *sheet {
 	return newSheet()
 }
 
+// sha256File streams path into a SHA-256 digest and returns its lowercase hex encoding.
+func sha256File(filePath string) (string, error) {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
 // Unpack extracts an EPUB file into a clean Markdown folder structure.
 func Unpack(inputPath, outputDir string, opt Options) (*Report, error) {
 	book, err := epub.OpenBook(inputPath)
@@ -126,11 +164,15 @@ func Unpack(inputPath, outputDir string, opt Options) (*Report, error) {
 		return nil, err
 	}
 	defer book.Close()
-	return unpackBook(book, inputPath, outputDir, opt)
+	sourceSHA256, err := sha256File(inputPath)
+	if err != nil {
+		return nil, err
+	}
+	return unpackBook(book, inputPath, sourceSHA256, outputDir, opt)
 }
 
 // unpackBook runs the conversion on an already opened book; inputPath is only used for the title fallback.
-func unpackBook(book *epub.Book, inputPath, outputDir string, opt Options) (*Report, error) {
+func unpackBook(book *epub.Book, inputPath, sourceSHA256, outputDir string, opt Options) (*Report, error) {
 	// Refuse to overwrite an existing book.md so manual edits are never lost.
 	mdPath := filepath.Join(outputDir, "book.md")
 	if _, err := os.Stat(mdPath); err == nil {
@@ -169,6 +211,12 @@ func unpackBook(book *epub.Book, inputPath, outputDir string, opt Options) (*Rep
 		// Fall back to filename because pack requires a non-empty title.
 		meta.Set("title", strings.TrimSuffix(filepath.Base(inputPath), filepath.Ext(inputPath)))
 	}
+	if opt.Version != "" {
+		meta.Set("epubmd_version", opt.Version)
+	}
+	if sourceSHA256 != "" {
+		meta.Set("epubmd_source_sha256", sourceSHA256)
+	}
 
 	mdText, referencedImgs := renderBookMarkdown(meta, mainBlocks, notes, coverName)
 	var removedBuf strings.Builder
@@ -179,7 +227,7 @@ func unpackBook(book *epub.Book, inputPath, outputDir string, opt Options) (*Rep
 		return nil, err
 	}
 
-	return u.buildReport(mdPath, mainBlocks, len(notes), imageCount, fontCount, removedNames), nil
+	return u.buildReport(mdPath, sourceSHA256, mainBlocks, len(notes), imageCount, fontCount, removedNames), nil
 }
 
 // ============================================================================
@@ -333,7 +381,7 @@ func (u *unpacker) extractSections(docs map[string]*html.Node, coverName *string
 			continue
 		}
 
-		w := &walker{unpacker: u, file: filePath, sheet: u.sheetFor(filePath)}
+		w := &walker{unpacker: u, file: filePath, sheet: u.sheetFor(filePath), unknown: map[string]*classStat{}}
 		w.block(bodyNode, walkContext{style: style{size: 1}})
 
 		// Promote a non-manifest opening cover page (e.g. cover.xhtml or Calibre titlepage.xhtml with 1 image).
@@ -367,6 +415,14 @@ func (u *unpacker) extractSections(docs map[string]*html.Node, coverName *string
 			removedBlocks = append(removedBlocks, markdown.Block{Kind: markdown.KindPage})
 			removedNames = append(removedNames, fmt.Sprintf("%s (%s)", path.Base(filePath), reason))
 			continue
+		}
+
+		for cls, stat := range w.unknown {
+			if dst := u.unknown[cls]; dst != nil {
+				dst.count += stat.count
+			} else {
+				u.unknown[cls] = stat
+			}
 		}
 
 		// Preserve explicit page breaks around short headingless sections.
@@ -706,8 +762,10 @@ func (u *unpacker) writeFonts() (int, error) {
 	return writtenCount, nil
 }
 
-func (u *unpacker) buildReport(mdPath string, mainBlocks []markdown.Block, footnoteCount, imageCount, fontCount int, removedNames []string) *Report {
+func (u *unpacker) buildReport(mdPath, sourceSHA256 string, mainBlocks []markdown.Block, footnoteCount, imageCount, fontCount int, removedNames []string) *Report {
 	report := &Report{
+		Version:      u.opt.Version,
+		SourceSHA256: sourceSHA256,
 		MarkdownPath: mdPath,
 		Footnotes:    footnoteCount,
 		Images:       imageCount,

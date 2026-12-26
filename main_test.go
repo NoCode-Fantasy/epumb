@@ -1,6 +1,12 @@
 package main
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"epubmd/internal/pack"
+	"epubmd/internal/unpack"
 	"errors"
 	"flag"
 	"io"
@@ -76,27 +82,27 @@ func TestParseClassMap(t *testing.T) {
 }
 
 func TestRunCLI(t *testing.T) {
-	if err := run(nil); !errors.Is(err, errUsage) {
+	if err := run(nil, io.Discard); !errors.Is(err, errUsage) {
 		t.Errorf("empty args should return errUsage, got %v", err)
 	}
-	if err := run([]string{"unknown"}); !errors.Is(err, errUsage) {
+	if err := run([]string{"unknown"}, io.Discard); !errors.Is(err, errUsage) {
 		t.Errorf("unknown command should return errUsage, got %v", err)
 	}
-	if err := run([]string{"help"}); err != nil {
+	if err := run([]string{"help"}, io.Discard); err != nil {
 		t.Errorf("help failed: %v", err)
 	}
 	for _, sub := range [][]string{{"unpack", "-h"}, {"unpack", "--help"}, {"pack", "-h"}, {"pack", "--help"}} {
-		if err := run(sub); err != nil {
+		if err := run(sub, io.Discard); err != nil {
 			t.Errorf("%v failed: %v", sub, err)
 		}
 	}
-	if err := run([]string{"version"}); err != nil {
+	if err := run([]string{"version"}, io.Discard); err != nil {
 		t.Errorf("version failed: %v", err)
 	}
-	if err := run([]string{"-version"}); err != nil {
+	if err := run([]string{"-version"}, io.Discard); err != nil {
 		t.Errorf("-version failed: %v", err)
 	}
-	if err := run([]string{"pack", "-jpeg-quality", "99", "dir"}); !errors.Is(err, errUsage) {
+	if err := run([]string{"pack", "-jpeg-quality", "99", "dir"}, io.Discard); !errors.Is(err, errUsage) {
 		t.Errorf("out-of-range -jpeg-quality should return errUsage, got %v", err)
 	}
 
@@ -104,7 +110,7 @@ func TestRunCLI(t *testing.T) {
 	dir := t.TempDir()
 	noExtEPUB := filepath.Join(dir, "mybook")
 	writeTestZip(t, noExtEPUB, messyBookFiles(""))
-	if err := run([]string{"unpack", noExtEPUB}); err != nil {
+	if err := run([]string{"unpack", noExtEPUB}, io.Discard); err != nil {
 		t.Fatalf("unpack extensionless failed: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "mybook_md", "book.md")); err != nil {
@@ -115,10 +121,54 @@ func TestRunCLI(t *testing.T) {
 	writeTestZip(t, upperZip, map[string]string{
 		"book.md": "---\ntitle: Zip Book\nlanguage: en\n---\n\n## One\n\nHello.\n",
 	})
-	if err := run([]string{"pack", upperZip}); err != nil {
+	if err := run([]string{"pack", upperZip}, io.Discard); err != nil {
 		t.Fatalf("pack .ZIP failed: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "BOOK.clean.epub")); err != nil {
 		t.Errorf("expected BOOK.clean.epub (case-insensitive .ZIP trim): %v", err)
+	}
+
+	// JSON mode (-j) emits valid report JSON on stdout and nothing on error.
+	jsonEPUB := filepath.Join(dir, "json.epub")
+	jsonWork := filepath.Join(dir, "json_work")
+	jsonOut := filepath.Join(dir, "json.clean.epub")
+	writeTestZip(t, jsonEPUB, messyBookFiles(""))
+	rawEPUB, err := os.ReadFile(jsonEPUB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(rawEPUB)
+	wantSHA := hex.EncodeToString(sum[:])
+
+	var uBuf bytes.Buffer
+	if err := run([]string{"unpack", "-j", jsonEPUB, jsonWork}, &uBuf); err != nil {
+		t.Fatalf("unpack -j failed: %v", err)
+	}
+	var uRep unpack.Report
+	if err := json.Unmarshal(uBuf.Bytes(), &uRep); err != nil {
+		t.Fatalf("invalid unpack JSON: %v\n%s", err, uBuf.String())
+	}
+	if uRep.Version != version || uRep.SourceSHA256 != wantSHA || uRep.Chapters == 0 {
+		t.Errorf("unexpected unpack JSON report: %+v", uRep)
+	}
+
+	var pBuf bytes.Buffer
+	if err := run([]string{"pack", "-j", jsonWork, jsonOut}, &pBuf); err != nil {
+		t.Fatalf("pack -j failed: %v", err)
+	}
+	var pRep pack.Report
+	if err := json.Unmarshal(pBuf.Bytes(), &pRep); err != nil {
+		t.Fatalf("invalid pack JSON: %v\n%s", err, pBuf.String())
+	}
+	if pRep.Version != version || pRep.SourceSHA256 != wantSHA || pRep.SizeBytes == 0 {
+		t.Errorf("unexpected pack JSON report: %+v", pRep)
+	}
+
+	var errBuf bytes.Buffer
+	if err := run([]string{"unpack", "-j", filepath.Join(dir, "missing.epub")}, &errBuf); err == nil {
+		t.Fatal("expected error for missing input")
+	}
+	if errBuf.Len() != 0 {
+		t.Errorf("expected empty stdout on error with -j, got %q", errBuf.String())
 	}
 }

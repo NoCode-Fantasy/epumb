@@ -323,13 +323,15 @@ func TestUnpackNoSmallImagesAndFontsAndSummary(t *testing.T) {
 </EncryptedData></encryption>`,
 		"O/b.opf": `<package><metadata><title>Assets</title><language>en</language></metadata>
 <manifest>
+  <item id="cp" href="copyright.xhtml" media-type="application/xhtml+xml"/>
   <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
   <item id="small" href="ornament.png" media-type="image/png"/>
   <item id="big" href="photo.png" media-type="image/png"/>
   <item id="f1" href="fonts/Clear.otf" media-type="font/otf"/>
   <item id="f2" href="fonts/Locked.otf" media-type="font/otf"/>
 </manifest>
-<spine><itemref idref="c1"/></spine></package>`,
+<spine><itemref idref="cp"/><itemref idref="c1"/></spine></package>`,
+		"O/copyright.xhtml":  `<html><body><p class="removed-only">Copy 1</p><p class="removed-only">Copy 2</p></body></html>`,
 		"O/ch1.xhtml":        `<html><body><h2>One</h2><p><img src="ornament.png" alt="dot"/></p><p><img src="photo.png" alt="pic"/></p><p class="unknown">A</p><p class="unknown">B</p></body></html>`,
 		"O/ornament.png":     makePNG(t, 40, 40),
 		"O/photo.png":        makePNG(t, 120, 120),
@@ -354,10 +356,15 @@ func TestUnpackNoSmallImagesAndFontsAndSummary(t *testing.T) {
 		t.Errorf("expected Clear.otf extracted: %v", err)
 	}
 
+	for _, cls := range report.UnknownClasses {
+		if cls.Name == "removed-only" {
+			t.Errorf("unknown class from removed boilerplate page leaked into report: %+v", report.UnknownClasses)
+		}
+	}
+
 	var summary strings.Builder
-	report.RemovedPages = []string{"copy.xhtml (filename)"}
 	report.WriteSummary(&summary)
-	for _, want := range []string{"1 images, 1 fonts", "pages moved to removed.md", "unknown", "warning:"} {
+	for _, want := range []string{"Unpacked -> ", "1 images, 1 fonts", "Removed -> ", "copyright.xhtml (filename)", "Source    : sha256:", "kept as plain text", "unknown", "Warnings (1):"} {
 		if !strings.Contains(summary.String(), want) {
 			t.Errorf("WriteSummary missing %q:\n%s", want, summary.String())
 		}

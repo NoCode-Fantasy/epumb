@@ -51,6 +51,6 @@ func FuzzUnpack(f *testing.F) {
 			return
 		}
 		defer book.Close()
-		_, _ = unpackBook(book, "f.epub", filepath.Join(t.TempDir(), "out"), Options{Map: map[string]string{"u": "quote"}})
+		_, _ = unpackBook(book, "f.epub", "", filepath.Join(t.TempDir(), "out"), Options{Map: map[string]string{"u": "quote"}})
 	})
 }

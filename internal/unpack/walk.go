@@ -113,6 +113,7 @@ type walker struct {
 	unpacker     *unpacker
 	file         string
 	sheet        *sheet
+	unknown      map[string]*classStat // per-page buffer merged into unpacker.unknown only for kept pages
 	blocks       []unpackBlock
 	ancestors    []ancestor // push/pop stack used only when sheet has descendant/child rules
 	allowNote    *html.Node // when extracting a footnote body, allow walking this specific node
@@ -354,11 +355,19 @@ func (w *walker) computeStyle(node *html.Node, ctx walkContext) (computed style,
 			continue
 		}
 		if !w.sheet.classes[cls] && (node.Data == "p" || node.Data == "div" || node.Data == "span") {
-			stat := w.unpacker.unknown[cls]
+			target := w.unknown
+			if target == nil {
+				target = w.unpacker.unknown
+			}
+			stat := target[cls]
 			if stat == nil {
 				r := []rune(textOf(node))
-				stat = &classStat{sample: string(r[:min(len(r), 60)])}
-				w.unpacker.unknown[cls] = stat
+				sample := string(r)
+				if len(r) > 57 {
+					sample = string(r[:57]) + "..."
+				}
+				stat = &classStat{sample: sample}
+				target[cls] = stat
 			}
 			stat.count++
 		}
@@ -564,6 +573,7 @@ func (w *walker) walkListItem(node *html.Node, ctx walkContext) {
 			unpacker:  w.unpacker,
 			file:      w.file,
 			sheet:     w.sheet,
+			unknown:   w.unknown,
 			ancestors: w.ancestors,
 			allowNote: w.allowNote,
 			skipNode:  w.skipNode,
