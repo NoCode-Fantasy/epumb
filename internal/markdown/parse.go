@@ -44,7 +44,7 @@ var (
 	headRe     = regexp.MustCompile(`^(#{1,3})\s+(.*)$`)
 	deepHeadRe = regexp.MustCompile(`^(#{4,6})\s+(.*)$`)
 	htmlTagRe  = regexp.MustCompile(`^</?[A-Za-z][A-Za-z0-9]*(?:\s[^>]*)?/?>`)
-	olItemRe   = regexp.MustCompile(`^(\d+)\.\s+(.*)$`)
+	olItemRe   = regexp.MustCompile(`^(\d+)[.)]\s+(.*)$`)
 	tableSepRe = regexp.MustCompile(`^:?-{3,}:?$`)
 )
 
@@ -285,6 +285,16 @@ func parseInline(src string) (runs []Run, unbalanced bool, warnings []string) {
 			}
 
 		case '<':
+			if strings.HasPrefix(rest, "<!--") {
+				if end := strings.Index(rest[4:], "-->"); end >= 0 {
+					flushText()
+					i += 4 + end + 3
+					continue
+				}
+				warnings = append(warnings, "unclosed <!-- comment")
+				i = len(src)
+				continue
+			}
 			matched := false
 			for _, t := range htmlTags {
 				if strings.HasPrefix(rest, t.tag) {
@@ -392,15 +402,41 @@ func startsCodeFence(line string) bool {
 	return strings.HasPrefix(line, "```") && !strings.Contains(strings.TrimLeft(line, "`"), "`")
 }
 
+// isStandaloneCommentStart checks a trimmed line starting with `<!--`,
+// returning complete=true when the line has only closed comment(s), or hasUnclosed=true when an unclosed `<!--` starts a multi-line comment.
+func isStandaloneCommentStart(line string) (complete, hasUnclosed bool) {
+	if !strings.HasPrefix(line, "<!--") {
+		return false, false
+	}
+	rest := line
+	for {
+		rest = strings.TrimSpace(rest)
+		if rest == "" {
+			return true, false
+		}
+		if !strings.HasPrefix(rest, "<!--") {
+			return false, false
+		}
+		end := strings.Index(rest[4:], "-->")
+		if end < 0 {
+			return false, true
+		}
+		rest = rest[4+end+3:]
+	}
+}
+
 // startsBlockSyntax reports whether a trimmed line begins a block-level Markdown construct.
 func startsBlockSyntax(line string) bool {
 	if strings.HasPrefix(line, ":::") || startsCodeFence(line) ||
 		line == "---" || line == "* * *" || line == "***" ||
 		line == ">" || strings.HasPrefix(line, "> ") ||
-		strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "* ") ||
+		strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "* ") || strings.HasPrefix(line, "+ ") ||
 		strings.HasPrefix(line, "|") || olItemRe.MatchString(line) ||
 		(strings.HasPrefix(line, "#") && (headRe.MatchString(line) || deepHeadRe.MatchString(line))) ||
 		(strings.HasPrefix(line, "[^") && noteDefRe.MatchString(line)) {
+		return true
+	}
+	if complete, hasUnclosed := isStandaloneCommentStart(line); complete || hasUnclosed {
 		return true
 	}
 	if strings.HasPrefix(line, "![") {
@@ -657,7 +693,32 @@ func ParseMD(src string) Doc {
 				p.appendParaLine(line, lineNum)
 			}
 
-		case strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "* "):
+		case strings.HasPrefix(line, "<!--"):
+			complete, hasUnclosed := isStandaloneCommentStart(line)
+			switch {
+			case complete:
+				p.flushParagraph()
+			case hasUnclosed:
+				p.flushParagraph()
+				startLine := lineNum
+				closedComment := false
+				for lineIdx++; lineIdx < len(lines); lineIdx++ {
+					if strings.Contains(lines[lineIdx], "-->") {
+						closedComment = true
+						break
+					}
+				}
+				if !closedComment {
+					p.doc.Warn = append(p.doc.Warn, fmt.Sprintf("line %d: unclosed <!-- comment", startLine))
+				}
+			default:
+				if p.pendingWrap != "" {
+					p.flushParagraph()
+				}
+				p.appendParaLine(line, lineNum)
+			}
+
+		case strings.HasPrefix(line, "- ") || strings.HasPrefix(line, "* ") || strings.HasPrefix(line, "+ "):
 			p.flushParagraph()
 			depth := 0
 			if wasInList {

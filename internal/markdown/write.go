@@ -46,7 +46,7 @@ func EscapeText(s string) string {
 		}
 		if ch == '\\' || ch == '*' || ch == '_' || ch == '`' ||
 			(ch == '~' && (next == '~' || (i > 0 && runes[i-1] == '~'))) ||
-			(ch == '<' && (next == '/' || unicode.IsLetter(next))) ||
+			(ch == '<' && (next == '/' || next == '!' || unicode.IsLetter(next))) ||
 			(ch == '[' && (next == '^' || (i > 0 && runes[i-1] == '!') || hasLinkClose(runes[i+1:]))) {
 			b.WriteByte('\\')
 		}
@@ -104,15 +104,15 @@ func escapeLinkURL(u string) string {
 }
 
 var (
-	blockStartRe   = regexp.MustCompile(`^(#|- |:::|\||---|>)`)
-	olStartRe      = regexp.MustCompile(`^(\d+)\. `)
+	blockStartRe   = regexp.MustCompile(`^(#|- |\+ |:::|\||---|>)`)
+	olStartRe      = regexp.MustCompile(`^(\d+)([.)]) `)
 	noteDefStartRe = regexp.MustCompile(`^(\[\^[^\]\s]+\]):`)
 )
 
 // guardBlockStart escapes line-leading tokens that ParseMD would interpret as block syntax.
 func guardBlockStart(line string) string {
 	if m := olStartRe.FindStringSubmatch(line); m != nil {
-		return m[1] + `\. ` + line[len(m[0]):]
+		return m[1] + `\` + m[2] + ` ` + line[len(m[0]):]
 	}
 	if m := noteDefStartRe.FindStringSubmatch(line); m != nil {
 		return m[1] + `\:` + line[len(m[0]):]

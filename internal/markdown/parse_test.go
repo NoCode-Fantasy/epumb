@@ -454,6 +454,66 @@ See [Wiki](https://en.wikipedia.org/wiki/Foo_(bar)) and ~~strike~~ <s>s</s> <del
 	}
 }
 
+func TestCommentsAndPlusParenLists(t *testing.T) {
+	src := `<!-- top note -->
+
+Before <!-- inline --> after and ` + "`<!-- inline code -->`" + `.
+
+<!--
+multi-line
+note
+-->
+
+` + "```html\n<!-- kept in code -->\n```" + `
+
++ Plus one
+  3) Nested paren three
+  4) Nested paren four
++ Plus two
+
+\+ literal plus
+
+3\) literal paren
+
+\<!-- literal escaped comment -->
+`
+	doc := ParseMD(src)
+	if len(doc.Warn) != 0 {
+		t.Fatalf("unexpected warnings: %v", doc.Warn)
+	}
+
+	var out strings.Builder
+	WriteBlocks(&out, doc.Blocks)
+	got := out.String()
+	for _, want := range []string{
+		"Before after and `<!-- inline code -->`.",
+		"<!-- kept in code -->",
+		"- Plus one\n  3. Nested paren three\n  4. Nested paren four\n- Plus two",
+		`\+ literal plus`,
+		`3\) literal paren`,
+		`\<!-- literal escaped comment -->`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+	for _, bad := range []string{"top note", "inline -->", "multi-line"} {
+		if strings.Contains(got, bad) {
+			t.Errorf("comment text %q leaked into output:\n%s", bad, got)
+		}
+	}
+
+	// Unclosed comment warns without leaking unfinished text.
+	unclosedInline := ParseMD("Hello <!-- unclosed")
+	if len(unclosedInline.Warn) == 0 || PlainText(unclosedInline.Blocks[0].Runs) != "Hello" {
+		t.Errorf("unexpected unclosed inline comment parse: warn=%v blocks=%+v", unclosedInline.Warn, unclosedInline.Blocks)
+	}
+	unclosedBlock := ParseMD("<!-- unclosed block\nline2\n")
+	if len(unclosedBlock.Warn) == 0 || len(unclosedBlock.Blocks) != 0 {
+		t.Errorf("unexpected unclosed block comment parse: warn=%v blocks=%+v", unclosedBlock.Warn, unclosedBlock.Blocks)
+	}
+}
+
 func FuzzParseMD(f *testing.F) {
 	f.Add(sampleMarkdown)
 	f.Add("---\n:::\n[^a]: [^a]\n# [^a]\n| _ |\n")
@@ -464,6 +524,7 @@ func FuzzParseMD(f *testing.F) {
 	f.Add("|\n|----______")
 	f.Add("> quote\n\n* item\n  5. nested\n\n[link](https://example.com) ~~strike~~ #### deep\n")
 	f.Add("~~~  ~~")
+	f.Add("<!-- comment -->\n\n<!--\nmulti\n-->\n\n+ item\n  3) nested\n")
 	f.Fuzz(func(t *testing.T, s string) {
 		doc := ParseMD(s)
 		var out1, out2 strings.Builder

@@ -299,7 +299,11 @@ func (p *packer) writeBlock(ch *chapter, block markdown.Block) {
 		if block.Level <= 2 && ch.title == "" {
 			ch.title, ch.level = markdown.PlainText(block.Runs), block.Level
 		}
-		fmt.Fprintf(&ch.body, "<h%d>%s</h%d>\n", block.Level, p.inlineXHTML(block.Runs, ch), block.Level)
+		if block.Level == 1 {
+			fmt.Fprintf(&ch.body, "<h1 epub:type=\"part\">%s</h1>\n", p.inlineXHTML(block.Runs, ch))
+		} else {
+			fmt.Fprintf(&ch.body, "<h%d>%s</h%d>\n", block.Level, p.inlineXHTML(block.Runs, ch), block.Level)
+		}
 
 	case markdown.KindParagraph:
 		fmt.Fprintf(&ch.body, "<p>%s</p>\n", p.inlineXHTML(block.Runs, ch))

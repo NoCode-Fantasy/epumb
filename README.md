@@ -102,7 +102,8 @@ Environment:
 | ```` ``` ```` ... ```` ``` ```` | Fenced code block (`<pre><code>`) |
 | `![alt](images/x.jpg)` | Image (standalone block or inline) |
 | `text[^1]` and `[^1]: note` | Footnote ref & definition (supports multi-line indented continuation, inline styles, images, code, flattened tables) |
-| `- item` / `* item` / `1. item` | Unordered (`<ul>`) / ordered (`<ol>`, including `start="N"`) and nested lists |
+| `<!-- ... -->` | HTML comment (stripped on pack, except inside code spans/blocks) |
+| `- item` / `* item` / `+ item` / `1. item` / `1) item` | Unordered (`<ul>`) / ordered (`<ol>`, including `start="N"`) and nested lists |
 | `\| a \| b \|` | Table row (`\| --- \|` marks header row; supports escaped `\|` and pipes inside `` `code` ``; `<caption>` extracted as paragraph) |
 
 ---

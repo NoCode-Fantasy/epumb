@@ -1,6 +1,8 @@
 .agents/
 dist/
 
+/epumb
 *.exe
+
 *.epub
 *.zip

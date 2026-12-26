@@ -745,3 +745,51 @@ See [Example](https://example.com/a(b)) and [Mail](mailto:a@example.com), ~~stru
 	}
 	validateEPUB3(t, ep2)
 }
+
+func TestPartWithProseAndStandaloneH1RoundTrip(t *testing.T) {
+	t.Setenv("SOURCE_DATE_EPOCH", "0")
+	dir := t.TempDir()
+	srcDir := filepath.Join(dir, "src")
+	os.MkdirAll(srcDir, 0o755)
+	os.WriteFile(filepath.Join(srcDir, "book.md"), []byte(`---
+title: Parts Round-Trip
+language: tr
+---
+
+# Kısım Bir
+
+Alt bölümü olmayan ama gövde metni bulunan kısım.
+
+# Kısım İki
+
+## Birinci Bölüm
+
+Bölüm metni.
+
+# Yazarın Özel Notu
+
+Son kısımdan sonra gelen bağımsız tekil bölüm.
+`), 0o644)
+
+	ep1 := filepath.Join(dir, "ep1.epub")
+	if _, err := pack.Pack(srcDir, ep1, pack.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	validateEPUB3(t, ep1)
+
+	reWork := filepath.Join(dir, "rework")
+	if _, err := unpack.Unpack(ep1, reWork, unpack.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	reMD := readTestFile(t, filepath.Join(reWork, "book.md"))
+	for _, want := range []string{
+		"# Kısım Bir\n",
+		"# Kısım İki\n",
+		"## Birinci Bölüm\n",
+		"# Yazarın Özel Notu\n",
+	} {
+		if !strings.Contains(reMD, want) {
+			t.Errorf("missing %q in re-unpacked book.md:\n%s", want, reMD)
+		}
+	}
+}

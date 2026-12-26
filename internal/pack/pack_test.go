@@ -522,4 +522,25 @@ See [Site](https://example.com) and ~~old~~.
 			t.Errorf("missing %q in ch001.xhtml:\n%s", want, ch)
 		}
 	}
+
+	// HTML comments are stripped from prose but preserved inside fenced code blocks.
+	src2 := filepath.Join(dir, "src2")
+	os.MkdirAll(src2, 0o755)
+	os.WriteFile(filepath.Join(src2, "book.md"), []byte("---\ntitle: Comments\nlanguage: en\n---\n\n## One\n\n<!-- hidden note -->\n\nVisible<!-- inline --> text.\n\n```\n<!-- in code -->\n```\n"), 0o644)
+	out2 := filepath.Join(dir, "out2.epub")
+	if _, err := Pack(src2, out2, Options{}); err != nil {
+		t.Fatal(err)
+	}
+	zr2, err := zip.OpenReader(out2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zr2.Close()
+	ch2 := readEntry(t, zr2, "OEBPS/text/ch001.xhtml")
+	if strings.Contains(ch2, "hidden note") || strings.Contains(ch2, "<!-- inline -->") {
+		t.Errorf("HTML comment leaked into XHTML:\n%s", ch2)
+	}
+	if !strings.Contains(ch2, "Visible text.") || !strings.Contains(ch2, "&lt;!-- in code --&gt;") {
+		t.Errorf("expected visible prose and preserved code comment in XHTML:\n%s", ch2)
+	}
 }
