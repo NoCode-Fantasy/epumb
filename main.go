@@ -165,7 +165,7 @@ func run(args []string, stdout io.Writer) error {
 		fmt.Fprint(stdout, usage)
 		return nil
 
-	case "version", "-version", "--version":
+	case "version", "-v", "--version":
 		fmt.Fprintln(stdout, "epumb", version)
 		return nil
 

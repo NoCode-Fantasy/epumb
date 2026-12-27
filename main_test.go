@@ -100,8 +100,8 @@ func TestRunCLI(t *testing.T) {
 		t.Errorf("version failed: %v", err)
 	}
 	var vBuf bytes.Buffer
-	if err := run([]string{"-version"}, &vBuf); err != nil {
-		t.Errorf("-version failed: %v", err)
+	if err := run([]string{"-v"}, &vBuf); err != nil {
+		t.Errorf("-v failed: %v", err)
 	} else if !bytes.HasPrefix(vBuf.Bytes(), []byte("epumb ")) {
 		t.Errorf("unexpected version output: %q", vBuf.String())
 	}
