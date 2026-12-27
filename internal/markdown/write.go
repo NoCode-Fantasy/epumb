@@ -13,27 +13,10 @@ import (
 // Escaping & Block Guards
 // ============================================================================
 
-// hasLinkClose reports whether runes contains a `](` sequence without an intervening newline.
-func hasLinkClose(runes []rune) bool {
-	for i := 0; i < len(runes); i++ {
-		if runes[i] == '\n' {
-			return false
-		}
-		if runes[i] == '\\' && i+1 < len(runes) {
-			i++
-			continue
-		}
-		if runes[i] == ']' {
-			return i+1 < len(runes) && runes[i+1] == '('
-		}
-	}
-	return false
-}
-
 // EscapeText escapes Markdown-significant punctuation so literal characters survive round-trips.
 func EscapeText(s string) string {
 	// Zero-allocation fast path for plain prose with no escapable punctuation.
-	if !strings.ContainsAny(s, "\\*_`<[~") {
+	if !strings.ContainsAny(s, "\\*_`<[~]") {
 		return s
 	}
 	runes := []rune(s)
@@ -46,7 +29,8 @@ func EscapeText(s string) string {
 		}
 		if ch == '\\' || ch == '*' || ch == '_' || ch == '`' || ch == '~' ||
 			(ch == '<' && (next == '/' || next == '!' || unicode.IsLetter(next))) ||
-			(ch == '[' && (next == '^' || (i > 0 && runes[i-1] == '!') || hasLinkClose(runes[i+1:]))) {
+			(ch == '[' && (next == '^' || (i > 0 && runes[i-1] == '!'))) ||
+			(ch == ']' && next == '(') {
 			b.WriteByte('\\')
 		}
 		b.WriteRune(ch)
@@ -129,7 +113,8 @@ func guardBlockStart(line string) string {
 // InlineMD serializes a slice of Runs into inline Markdown syntax.
 func InlineMD(runs []Run) string {
 	var b strings.Builder
-	for idx, r := range runs {
+	for idx := 0; idx < len(runs); idx++ {
+		r := runs[idx]
 		switch r.Kind {
 		case RunImage:
 			fmt.Fprintf(&b, "![%s](%s)", escapeAlt(r.Alt), r.Src)
@@ -139,54 +124,65 @@ func InlineMD(runs []Run) string {
 			b.WriteString("\\\n")
 		case RunCode:
 			b.WriteString(formatCodeSpan(lineBreakRepl.Replace(r.Text)))
-		case RunLink:
-			tags := [...]struct {
-				on          bool
-				open, close string
-			}{
-				{r.Style.Has(StyleUnderline), "<u>", "</u>"},
-				{r.Style.Has(StyleSup), "<sup>", "</sup>"},
-				{r.Style.Has(StyleSub), "<sub>", "</sub>"},
-				{r.Style.Has(StyleStrike), "~~", "~~"},
-				{r.Style.Has(StyleBold), "**", "**"},
-				{r.Style.Has(StyleItalic), "_", "_"},
+		default: // RunText, RunLink
+			var lead, trail string
+			end := idx
+			if r.Kind == RunText {
+				core := strings.Trim(r.Text, " ")
+				if core == "" {
+					b.WriteString(r.Text)
+					continue
+				}
+				leadIdx := strings.Index(r.Text, core)
+				lead = r.Text[:leadIdx]
+				trail = r.Text[leadIdx+len(core):]
+				if idx > 0 && runs[idx-1].Kind == RunText && strings.HasSuffix(b.String(), " ") {
+					lead = strings.TrimLeft(lead, " ")
+				}
+				b.WriteString(lead)
 			}
-			for _, t := range tags {
-				if t.on {
-					b.WriteString(t.open)
+
+			// Group adjacent runs sharing the same non-zero style so closing/opening
+			// italic delimiters never meet as __ on re-parse.
+			if r.Style != 0 && trail == "" {
+				for end+1 < len(runs) {
+					nxt := runs[end+1]
+					if (nxt.Kind != RunText && nxt.Kind != RunLink) || nxt.Style != r.Style {
+						break
+					}
+					if nxt.Kind == RunText {
+						nxtCore := strings.Trim(nxt.Text, " ")
+						if nxtCore == "" || strings.HasPrefix(nxt.Text, " ") {
+							break
+						}
+						end++
+						if strings.HasSuffix(nxt.Text, " ") {
+							trail = nxt.Text[len(nxtCore):]
+							break
+						}
+					} else {
+						end++
+					}
 				}
 			}
-			fmt.Fprintf(&b, "[%s](%s)", escapeAlt(r.Text), escapeLinkURL(r.URL))
-			for i := len(tags) - 1; i >= 0; i-- {
-				if tags[i].on {
-					b.WriteString(tags[i].close)
-				}
-			}
-		default:
-			core := strings.Trim(r.Text, " ")
-			if core == "" {
-				b.WriteString(r.Text)
-				continue
-			}
-			leadIdx := strings.Index(r.Text, core)
-			lead := r.Text[:leadIdx]
-			if idx > 0 && runs[idx-1].Kind == RunText && strings.HasSuffix(b.String(), " ") {
-				lead = strings.TrimLeft(lead, " ")
-			}
-			b.WriteString(lead)
 
 			italicDelim := "_"
 			if r.Style == StyleItalic {
-				firstCore, _ := utf8.DecodeRuneInString(core)
-				lastCore, _ := utf8.DecodeLastRuneInString(core)
+				var firstCore, lastCore rune
+				if r.Kind == RunText {
+					firstCore, _ = utf8.DecodeRuneInString(strings.Trim(r.Text, " "))
+				}
+				if last := runs[end]; last.Kind == RunText {
+					lastCore, _ = utf8.DecodeLastRuneInString(strings.Trim(last.Text, " "))
+				}
 				prevWord := false
-				if leadIdx == 0 && b.Len() > 0 {
+				if lead == "" && b.Len() > 0 {
 					prevRune, _ := utf8.DecodeLastRuneInString(b.String())
 					prevWord = isWordRune(prevRune)
 				}
 				nextWord := false
-				if leadIdx+len(core) == len(r.Text) && idx+1 < len(runs) {
-					nxt := runs[idx+1]
+				if trail == "" && end+1 < len(runs) {
+					nxt := runs[end+1]
 					if nxt.Kind == RunText && nxt.Style == 0 {
 						nextRune, _ := utf8.DecodeRuneInString(nxt.Text)
 						nextWord = isWordRune(nextRune)
@@ -213,13 +209,29 @@ func InlineMD(runs []Run) string {
 					b.WriteString(t.open)
 				}
 			}
-			b.WriteString(EscapeText(core))
+			for k := idx; k <= end; k++ {
+				rk := runs[k]
+				if rk.Kind == RunLink {
+					label := escapeAlt(rk.Text)
+					if strings.HasPrefix(label, "^") {
+						label = `\` + label
+					}
+					fmt.Fprintf(&b, "[%s](%s)", label, escapeLinkURL(rk.URL))
+					continue
+				}
+				escaped := EscapeText(strings.Trim(rk.Text, " "))
+				if (k < end || trail == "") && k+1 < len(runs) && runs[k+1].Kind == RunLink && runs[k+1].Style == r.Style && strings.HasSuffix(escaped, "!") {
+					escaped = escaped[:len(escaped)-1] + `\!`
+				}
+				b.WriteString(escaped)
+			}
 			for i := len(tags) - 1; i >= 0; i-- {
 				if tags[i].on {
 					b.WriteString(tags[i].close)
 				}
 			}
-			b.WriteString(r.Text[leadIdx+len(core):])
+			b.WriteString(trail)
+			idx = end
 		}
 	}
 

@@ -67,7 +67,7 @@ func parseLink(rest string) (label, url string, length int, ok bool) {
 	i := 1
 	for i < len(rest) {
 		ch := rest[i]
-		if ch == '\n' {
+		if ch == '\n' || ch == '[' {
 			return "", "", 0, false
 		}
 		if ch == '\\' && i+1 < len(rest) {
