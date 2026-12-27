@@ -246,9 +246,9 @@ func unpackBook(book *epub.Book, inputPath, sourceSHA256, outputDir string, opt 
 		coverName = u.registerArchiveImage(book.Cover)
 	}
 
-	mainBlocks, removedBlocks, removedNames := u.extractSections(docs, &coverName)
+	sections := u.walkSections(docs)
+	mainBlocks, removedBlocks, removedNames := u.applyRules(sections, &coverName)
 	notes := filterReferencedNotes(mainBlocks, u.extractNotes())
-	promoteBackMatter(mainBlocks, book.MetaValue("language"))
 
 	meta := bookMeta(book, inputPath, opt.Version, sourceSHA256)
 	mdText, referencedImgs := renderBookMarkdown(meta, mainBlocks, notes, coverName)

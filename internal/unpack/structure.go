@@ -135,6 +135,22 @@ func (u *unpacker) walkSection(filePath string, doc *html.Node) *walker {
 	return w
 }
 
+// walkSections converts each unique spine document's <body> into blocks, before any rule runs.
+func (u *unpacker) walkSections(docs map[string]*html.Node) []*walker {
+	seen := map[string]bool{}
+	var sections []*walker
+	for _, filePath := range u.book.Spine {
+		if seen[filePath] {
+			continue
+		}
+		seen[filePath] = true
+		if w := u.walkSection(filePath, docs[filePath]); w != nil {
+			sections = append(sections, w)
+		}
+	}
+	return sections
+}
+
 func isOpeningCover(ubs []unpackBlock, filePath, coverName string, contentSeen bool) bool {
 	return !contentSeen && coverName == "" && len(ubs) == 1 &&
 		ubs[0].block.Kind == markdown.KindImage &&
@@ -170,23 +186,14 @@ func needsPageBreak(first markdown.Block, haveMain, isShort, prevShort bool) boo
 	return first.Kind != markdown.KindHeading && haveMain && (isShort || prevShort)
 }
 
-// extractSections converts each spine document's <body> into main content or removed.md boilerplate.
-func (u *unpacker) extractSections(docs map[string]*html.Node, coverName *string) (mainBlocks, removedBlocks []markdown.Block, removedNames []string) {
+// applyRules decides cover, headings, non-book pages and page breaks for already-walked sections.
+func (u *unpacker) applyRules(sections []*walker, coverName *string) (mainBlocks, removedBlocks []markdown.Block, removedNames []string) {
 	prevWasShort := false
 	firstContentSeen := false
 	hasSubstantialBody := false
-	seen := map[string]bool{}
 
-	for _, filePath := range u.book.Spine {
-		if seen[filePath] {
-			continue
-		}
-		seen[filePath] = true
-
-		w := u.walkSection(filePath, docs[filePath])
-		if w == nil {
-			continue
-		}
+	for _, w := range sections {
+		filePath := w.file
 
 		// Promote a non-manifest opening cover page (e.g. cover.xhtml or Calibre titlepage.xhtml with 1 image).
 		if isOpeningCover(w.blocks, filePath, *coverName, firstContentSeen) {
@@ -226,6 +233,7 @@ func (u *unpacker) extractSections(docs map[string]*html.Node, coverName *string
 		mainBlocks = append(mainBlocks, dropEdgeBreaks(blocks, func(b markdown.Block) markdown.Block { return b })...)
 	}
 
+	promoteBackMatter(mainBlocks, u.book.MetaValue("language"))
 	return mainBlocks, removedBlocks, removedNames
 }
 
