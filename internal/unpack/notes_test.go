@@ -428,3 +428,64 @@ func TestNestedFootnotesPreserved(t *testing.T) {
 		t.Errorf("inner footnote leaked into chapter body:\n%s", got)
 	}
 }
+
+func TestMarkerOnlySiblingFootnotesExtracted(t *testing.T) {
+	// 1. Cross-file backlink-only <p> followed by sibling <p> prose (flat & div-wrapped).
+	dir := t.TempDir()
+	inPath := filepath.Join(dir, "sibling_notes.epub")
+	outDir := filepath.Join(dir, "out")
+
+	writeTestZip(t, inPath, map[string]string{
+		"META-INF/container.xml": `<container><rootfiles><rootfile full-path="O/b.opf"/></rootfiles></container>`,
+		"O/b.opf": `<package version="2.0"><metadata><dc:title>SibNotes</dc:title><dc:language>tr</dc:language></metadata>
+<manifest>
+  <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+  <item id="dn" href="Dipnot.xhtml" media-type="application/xhtml+xml"/>
+</manifest>
+<spine><itemref idref="c1"/><itemref idref="dn"/></spine></package>`,
+		"O/ch1.xhtml": `<html><body><h2>Bir</h2><p>İlk<a id="k1" href="Dipnot.xhtml#a1">1</a> ve tekrar<a href="Dipnot.xhtml#a1">1</a> ve ikinci<a id="k2" href="Dipnot.xhtml#a2">2</a>.</p></body></html>`,
+		"O/Dipnot.xhtml": `<html><body>
+<p><a id="a1" href="ch1.xhtml#k1"><sup>[←]</sup></a></p>
+<p class="notlar"><b>1.&#160;</b>Birinci dipnot metni.</p>
+<div class="dipnot1">
+  <p><a id="a2" href="ch1.xhtml#k2"><sup>[←]</sup></a></p>
+  <p class="dipnot"><b>2.</b>İkinci dipnot metni.</p>
+</div>
+</body></html>`,
+	})
+
+	report, err := Unpack(inPath, outDir, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Footnotes != 2 {
+		t.Errorf("expected 2 footnotes, got %d", report.Footnotes)
+	}
+	got := readTestFile(t, filepath.Join(outDir, "book.md"))
+	for _, want := range []string{
+		"İlk[^1] ve tekrar[^1] ve ikinci[^2].",
+		"[^1]: Birinci dipnot metni.",
+		"[^2]: İkinci dipnot metni.",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "[←]") || strings.Contains(got, "\n**1.**") {
+		t.Errorf("marker stub or footnote prose leaked into body:\n%s", got)
+	}
+
+	// 2. Same-file ABBYY-style marker-only <p> followed by sibling <p> prose, and dangling marker-only <p> ignored.
+	got2, _ := unpackBody(t, `<h2>Bölüm</h2>
+<p>Metin<a id="fn1"></a><sup><a href="#bm1">1</a></sup> ve boş<a id="fn2"></a><sup><a href="#bm2">2</a></sup>.</p>
+<p><a id="bm1"><sup><a href="#fn1">1</a></sup></a></p>
+<p><span>Aynı dosya dipnotu.</span></p>
+<p><a id="bm2"><sup><a href="#fn2">2</a></sup></a></p>`, nil)
+
+	if !strings.Contains(got2, "[^1]: Aynı dosya dipnotu.") {
+		t.Errorf("missing same-file sibling footnote:\n%s", got2)
+	}
+	if strings.Contains(got2, "[^2]:") {
+		t.Errorf("marker-only footnote without sibling prose must not emit stub:\n%s", got2)
+	}
+}

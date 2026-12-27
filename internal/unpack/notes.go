@@ -75,7 +75,7 @@ func (u *unpacker) findNotes(docs map[string]*html.Node) {
 		}
 
 		each(doc, func(anchor *html.Node) {
-			targetFile, targetBlock := u.resolveNoteTarget(anchor, filePath, &ctx)
+			targetFile, targetBlock, markerBlock := u.resolveNoteTarget(anchor, filePath, &ctx)
 			if targetBlock == nil {
 				return
 			}
@@ -90,6 +90,10 @@ func (u *unpacker) findNotes(docs map[string]*html.Node) {
 				noteID = strconv.Itoa(len(u.noteList) + 1)
 				ctx.noteIDByNode[targetBlock] = noteID
 				u.noteBodies[targetBlock] = true
+				if markerBlock != nil {
+					ctx.noteIDByNode[markerBlock] = noteID
+					u.noteBodies[markerBlock] = true
+				}
 				u.noteList = append(u.noteList, footnoteItem{
 					file: targetFile,
 					node: targetBlock,
@@ -215,12 +219,43 @@ func isBacklinkText(s string) bool {
 	if backlinkMarkRe.MatchString(s) {
 		return true
 	}
+	if len(s) >= 2 && ((s[0] == '[' && s[len(s)-1] == ']') || (s[0] == '(' && s[len(s)-1] == ')')) {
+		s = strings.TrimSpace(s[1 : len(s)-1])
+	}
 	lower := strings.ToLower(s)
 	switch lower {
 	case "↑", "↩", "^", "«", "←", "back":
 		return true
 	}
 	return false
+}
+
+func isMarkerOnlyNoteBlock(n *html.Node) bool {
+	hasMedia := false
+	each(n, func(c *html.Node) {
+		if c.Type == html.ElementNode && (c.Data == "img" || c.Data == "table" || c.Data == "pre" || c.Data == "svg") {
+			hasMedia = true
+		}
+	})
+	if hasMedia {
+		return false
+	}
+	txt := strings.TrimSpace(textOf(n))
+	return txt == "" || isBacklinkText(txt)
+}
+
+func nextElementSibling(n *html.Node) *html.Node {
+	for cur := n.NextSibling; cur != nil; cur = cur.NextSibling {
+		switch cur.Type {
+		case html.ElementNode:
+			return cur
+		case html.TextNode:
+			if strings.TrimSpace(cur.Data) != "" {
+				return nil
+			}
+		}
+	}
+	return nil
 }
 
 func blockHasBacklinkTo(targetBlock, anchor *html.Node, targetFile, sourceFile string, elementsByID map[string]*html.Node) bool {
@@ -263,27 +298,28 @@ func blockHasBacklinkTo(targetBlock, anchor *html.Node, targetFile, sourceFile s
 	return found
 }
 
-// resolveNoteTarget checks whether anchor is a footnote reference and returns its enclosing target block.
-func (u *unpacker) resolveNoteTarget(anchor *html.Node, filePath string, ctx *noteContext) (string, *html.Node) {
+// resolveNoteTarget checks whether anchor is a footnote reference and returns its enclosing target block
+// (plus an optional marker-only sibling block to suppress when prose lives in the next sibling block).
+func (u *unpacker) resolveNoteTarget(anchor *html.Node, filePath string, ctx *noteContext) (string, *html.Node, *html.Node) {
 	if anchor.Type != html.ElementNode || anchor.Data != "a" {
-		return "", nil
+		return "", nil, nil
 	}
 
 	href := attr(anchor, "href")
 	if !strings.Contains(href, "#") || strings.Contains(href, "://") || strings.HasPrefix(strings.ToLower(href), "mailto:") {
-		return "", nil
+		return "", nil, nil
 	}
 
 	isExplicitNoteRef := hasAttrToken(anchor, "epub:type", "noteref") || hasAttrToken(anchor, "role", "doc-noteref")
 	if enc := u.enclosingNote(anchor); enc != nil {
 		if bl := findLeadingBacklink(enc); bl != nil && hasAncestor(anchor, bl) {
-			return "", nil
+			return "", nil, nil
 		}
 	} else if !isExplicitNoteRef && isExplicitNoteContainer(anchor) {
 		for cur := anchor.Parent; cur != nil && cur.Data != "body"; cur = cur.Parent {
 			if cur.Type == html.ElementNode && blockTags[cur.Data] && isExplicitNoteContainer(cur) {
 				if bl := findLeadingBacklink(cur); bl != nil && hasAncestor(anchor, bl) {
-					return "", nil
+					return "", nil, nil
 				}
 				break
 			}
@@ -292,20 +328,20 @@ func (u *unpacker) resolveNoteTarget(anchor *html.Node, filePath string, ctx *no
 
 	if !isExplicitNoteRef {
 		if !noteLinkTextRe.MatchString(textOf(anchor)) {
-			return "", nil
+			return "", nil, nil
 		}
 		if isInIndexContext(anchor, filePath) {
-			return "", nil
+			return "", nil, nil
 		}
 	}
 
 	targetFile, fragment := epub.Resolve(filePath, href)
 	targetElem := ctx.elementsByID[targetFile+"#"+fragment]
 	if targetElem == nil {
-		return "", nil
+		return "", nil, nil
 	}
 	if hasAttrToken(targetElem, "epub:type", "pagebreak") || hasAttrToken(targetElem, "role", "doc-pagebreak") {
-		return "", nil
+		return "", nil, nil
 	}
 
 	// Walk up to the enclosing block-level element that holds the footnote text.
@@ -321,35 +357,50 @@ func (u *unpacker) resolveNoteTarget(anchor *html.Node, filePath string, ctx *no
 		headingLevel(targetBlock.Data) > 0 ||
 		(u.isInsideNote(targetBlock) && ctx.noteIDByNode[targetBlock] == "") ||
 		hasAncestor(anchor, targetBlock) {
-		return "", nil
+		return "", nil, nil
 	}
 
 	if targetElem != targetBlock && hasPrecedingTextInBlock(targetBlock, targetElem) {
-		return "", nil
+		return "", nil, nil
 	}
 
 	if !isExplicitNoteRef && !isExplicitNoteContainer(targetBlock) {
 		if u.isInsideNote(anchor) {
 			if !blockHasNoteToken(targetBlock, targetFile, fragment) {
-				return "", nil
+				return "", nil, nil
 			}
 		}
 		if ctx.spineIndex[targetFile] < ctx.spineIndex[filePath] {
-			return "", nil
+			return "", nil, nil
 		}
 		switch {
 		case blockHasBacklinkTo(targetBlock, anchor, targetFile, filePath, ctx.elementsByID):
 			// Explicit backlink to source file confirms this block is a footnote.
 		case blockHasNoteToken(targetBlock, targetFile, fragment):
 			if targetFile == filePath && ctx.docOrder[targetBlock] <= ctx.docOrder[anchor] {
-				return "", nil
+				return "", nil, nil
 			}
 		default:
-			return "", nil
+			return "", nil, nil
 		}
 	}
 
-	return targetFile, targetBlock
+	if isMarkerOnlyNoteBlock(targetBlock) {
+		next := nextElementSibling(targetBlock)
+		if next == nil ||
+			!blockTags[next.Data] ||
+			next.Data == "body" ||
+			next.Data == "hr" ||
+			headingLevel(next.Data) > 0 ||
+			isMarkerOnlyNoteBlock(next) ||
+			hasAncestor(anchor, next) ||
+			(u.isInsideNote(next) && ctx.noteIDByNode[next] == "") {
+			return "", nil, nil
+		}
+		return targetFile, next, targetBlock
+	}
+
+	return targetFile, targetBlock, nil
 }
 
 // ============================================================================
