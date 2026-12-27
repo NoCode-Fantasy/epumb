@@ -147,6 +147,27 @@ func imageSrc(node *html.Node) string {
 	return ""
 }
 
+func resolveWrap(ctx walkContext, rtl bool) string {
+	wrap := ctx.wrap
+	if wrap == "" && ctx.inset && ctx.style.align != "center" {
+		wrap = markdown.WrapQuote
+	}
+	if wrap == "" {
+		switch ctx.style.align {
+		case "center":
+			wrap = markdown.WrapCenter
+		case "right":
+			if !rtl {
+				wrap = markdown.WrapRight
+			}
+		}
+	}
+	if wrap == markdown.WrapQuote && ctx.style.italic {
+		return markdown.WrapEpigraph
+	}
+	return wrap
+}
+
 // paragraph finalizes collected inline runs into an unpackBlock (image, break, or text block).
 func (w *walker) paragraph(runs []markdown.Run, ctx walkContext, kind markdown.BlockKind) {
 	runs = markdown.Normalize(runs)
@@ -183,24 +204,7 @@ func (w *walker) paragraph(runs []markdown.Run, ctx walkContext, kind markdown.B
 		return
 	}
 
-	wrap := ctx.wrap
-	if wrap == "" && ctx.inset && ctx.style.align != "center" {
-		wrap = markdown.WrapQuote
-	}
-	if wrap == "" {
-		switch ctx.style.align {
-		case "center":
-			wrap = markdown.WrapCenter
-		case "right":
-			if !w.unpacker.rtl {
-				wrap = markdown.WrapRight
-			}
-		}
-	}
-
-	if wrap == markdown.WrapQuote && ctx.style.italic {
-		wrap = markdown.WrapEpigraph
-	}
+	wrap := resolveWrap(ctx, w.unpacker.rtl)
 	if wrap == markdown.WrapEpigraph && ctx.style.italic {
 		for i := range runs {
 			if runs[i].Kind == markdown.RunText || runs[i].Kind == markdown.RunLink {

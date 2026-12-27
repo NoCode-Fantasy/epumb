@@ -3,10 +3,13 @@ package unpack
 
 import (
 	"epumb/internal/markdown"
+	"fmt"
 	"path"
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"golang.org/x/net/html"
 )
 
 // ============================================================================
@@ -111,6 +114,119 @@ func hasBodyContent(blocks []markdown.Block) bool {
 		}
 	}
 	return false
+}
+
+// ============================================================================
+// Section Extraction & Rules
+// ============================================================================
+
+const shortSectionRunes = 600
+
+func (u *unpacker) walkSection(filePath string, doc *html.Node) *walker {
+	if doc == nil {
+		return nil
+	}
+	bodyNode := findElement(doc, "body")
+	if bodyNode == nil {
+		return nil
+	}
+	w := &walker{unpacker: u, file: filePath, sheet: u.sheetFor(filePath), unknown: map[string]*classStat{}}
+	w.block(bodyNode, walkContext{style: style{size: 1}})
+	return w
+}
+
+func isOpeningCover(ubs []unpackBlock, filePath, coverName string, contentSeen bool) bool {
+	return !contentSeen && coverName == "" && len(ubs) == 1 &&
+		ubs[0].block.Kind == markdown.KindImage &&
+		isLikelyCoverPage(filePath, ubs[0].block.Src)
+}
+
+func stripCover(ubs []unpackBlock, coverName string) []unpackBlock {
+	ubs = slices.DeleteFunc(ubs, func(ub unpackBlock) bool {
+		return coverName != "" && ub.block.Kind == markdown.KindImage && ub.block.Src == coverName
+	})
+	return dropEdgeBreaks(ubs, func(ub unpackBlock) markdown.Block { return ub.block })
+}
+
+func isNotesOnly(w *walker, ubs []unpackBlock) bool {
+	if !w.skippedNotes {
+		return false
+	}
+	rem := unpackBlocksToBlocks(ubs)
+	return textRuneCount(rem) == 0 && !hasAnyImage(rem)
+}
+
+func (u *unpacker) mergeUnknown(src map[string]*classStat) {
+	for cls, stat := range src {
+		if dst := u.unknown[cls]; dst != nil {
+			dst.count += stat.count
+		} else {
+			u.unknown[cls] = stat
+		}
+	}
+}
+
+func needsPageBreak(first markdown.Block, haveMain, isShort, prevShort bool) bool {
+	return first.Kind != markdown.KindHeading && haveMain && (isShort || prevShort)
+}
+
+// extractSections converts each spine document's <body> into main content or removed.md boilerplate.
+func (u *unpacker) extractSections(docs map[string]*html.Node, coverName *string) (mainBlocks, removedBlocks []markdown.Block, removedNames []string) {
+	prevWasShort := false
+	firstContentSeen := false
+	hasSubstantialBody := false
+	seen := map[string]bool{}
+
+	for _, filePath := range u.book.Spine {
+		if seen[filePath] {
+			continue
+		}
+		seen[filePath] = true
+
+		w := u.walkSection(filePath, docs[filePath])
+		if w == nil {
+			continue
+		}
+
+		// Promote a non-manifest opening cover page (e.g. cover.xhtml or Calibre titlepage.xhtml with 1 image).
+		if isOpeningCover(w.blocks, filePath, *coverName, firstContentSeen) {
+			*coverName = w.blocks[0].block.Src
+			firstContentSeen = true
+			continue
+		}
+		firstContentSeen = firstContentSeen || len(w.blocks) > 0
+
+		ubs := stripCover(w.blocks, *coverName)
+		if len(ubs) == 0 || isNotesOnly(w, ubs) {
+			continue
+		}
+
+		tocLabel := u.book.TOC[filePath]
+		blocks := u.sectionHeading(ubs, tocLabel, u.book.TOCParts[filePath])
+
+		if reason := u.nonBookReason(filePath, tocLabel, blocks, hasSubstantialBody); reason != "" && !u.opt.KeepAll {
+			removedBlocks = append(removedBlocks, blocks...)
+			removedBlocks = append(removedBlocks, markdown.Block{Kind: markdown.KindPage})
+			removedNames = append(removedNames, fmt.Sprintf("%s (%s)", path.Base(filePath), reason))
+			continue
+		}
+
+		u.mergeUnknown(w.unknown)
+
+		// Preserve explicit page breaks around short headingless sections.
+		runes := textRuneCount(blocks)
+		isShort := runes < shortSectionRunes
+		if runes >= shortSectionRunes {
+			hasSubstantialBody = true
+		}
+		if needsPageBreak(blocks[0], len(mainBlocks) > 0, isShort, prevWasShort) {
+			mainBlocks = append(mainBlocks, markdown.Block{Kind: markdown.KindPage})
+		}
+		prevWasShort = isShort
+		mainBlocks = append(mainBlocks, dropEdgeBreaks(blocks, func(b markdown.Block) markdown.Block { return b })...)
+	}
+
+	return mainBlocks, removedBlocks, removedNames
 }
 
 // ============================================================================
