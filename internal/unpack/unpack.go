@@ -182,19 +182,19 @@ func Unpack(inputPath, outputDir string, opt Options) (*Report, error) {
 	return unpackBook(book, inputPath, sourceSHA256, outputDir, opt)
 }
 
-// unpackBook runs the conversion on an already opened book; inputPath is only used for the title fallback.
-func unpackBook(book *epub.Book, inputPath, sourceSHA256, outputDir string, opt Options) (*Report, error) {
-	// Refuse to overwrite an existing book.md so manual edits are never lost.
-	mdPath := filepath.Join(outputDir, "book.md")
+func refuseOverwrite(mdPath string) error {
 	if _, err := os.Stat(mdPath); err == nil {
-		return nil, fmt.Errorf("%s already exists; stopping to avoid overwriting manual edits", mdPath)
+		return fmt.Errorf("%s already exists; stopping to avoid overwriting manual edits", mdPath)
 	}
+	return nil
+}
 
-	u := &unpacker{
+func newUnpacker(book *epub.Book, opt Options, outDir string) *unpacker {
+	return &unpacker{
 		book:       book,
 		opt:        opt,
 		rtl:        epub.IsRTL(book.MetaValue("direction"), book.MetaValue("language")),
-		outDir:     outputDir,
+		outDir:     outDir,
 		sheets:     map[string]*sheet{},
 		images:     map[string]string{},
 		usedNames:  map[string]bool{},
@@ -202,11 +202,44 @@ func unpackBook(book *epub.Book, inputPath, sourceSHA256, outputDir string, opt 
 		noteRefs:   map[*html.Node]string{},
 		noteBodies: map[*html.Node]bool{},
 	}
+}
 
-	docs, err := u.loadDocuments()
+func bookMeta(book *epub.Book, inputPath, version, sourceSHA256 string) markdown.Meta {
+	meta := markdown.Meta(book.Meta).Clone()
+	if meta.Get("title") == "" {
+		// Fall back to filename because pack requires a non-empty title.
+		meta.Set("title", strings.TrimSuffix(filepath.Base(inputPath), filepath.Ext(inputPath)))
+	}
+	if version != "" {
+		meta.Set("epumb_version", version)
+	}
+	if sourceSHA256 != "" {
+		meta.Set("epumb_source_sha256", sourceSHA256)
+	}
+	return meta
+}
+
+func renderRemoved(blocks []markdown.Block) string {
+	var b strings.Builder
+	markdown.WriteBlocks(&b, imagesAsText(blocks))
+	return b.String()
+}
+
+// unpackBook runs the conversion on an already opened book; inputPath is only used for the title fallback.
+func unpackBook(book *epub.Book, inputPath, sourceSHA256, outputDir string, opt Options) (*Report, error) {
+	mdPath := filepath.Join(outputDir, "book.md")
+	// Refuse to overwrite an existing book.md so manual edits are never lost.
+	if err := refuseOverwrite(mdPath); err != nil {
+		return nil, err
+	}
+
+	u := newUnpacker(book, opt, outputDir)
+	docs, err := u.parseSpine()
 	if err != nil {
 		return nil, err
 	}
+	u.findNotes(docs)
+	u.loadStyles(docs)
 
 	coverName := ""
 	if book.Cover != "" {
@@ -215,25 +248,13 @@ func unpackBook(book *epub.Book, inputPath, sourceSHA256, outputDir string, opt 
 
 	mainBlocks, removedBlocks, removedNames := u.extractSections(docs, &coverName)
 	notes := filterReferencedNotes(mainBlocks, u.extractNotes())
-
 	promoteBackMatter(mainBlocks, book.MetaValue("language"))
-	meta := markdown.Meta(u.book.Meta).Clone()
-	if meta.Get("title") == "" {
-		// Fall back to filename because pack requires a non-empty title.
-		meta.Set("title", strings.TrimSuffix(filepath.Base(inputPath), filepath.Ext(inputPath)))
-	}
-	if opt.Version != "" {
-		meta.Set("epumb_version", opt.Version)
-	}
-	if sourceSHA256 != "" {
-		meta.Set("epumb_source_sha256", sourceSHA256)
-	}
 
+	meta := bookMeta(book, inputPath, opt.Version, sourceSHA256)
 	mdText, referencedImgs := renderBookMarkdown(meta, mainBlocks, notes, coverName)
-	var removedBuf strings.Builder
-	markdown.WriteBlocks(&removedBuf, imagesAsText(removedBlocks))
+	removedText := renderRemoved(removedBlocks)
 
-	imageCount, fontCount, err := u.writeOutput(mdPath, mdText, removedBuf.String(), referencedImgs)
+	imageCount, fontCount, err := u.writeOutput(mdPath, mdText, removedText, referencedImgs)
 	if err != nil {
 		return nil, err
 	}
@@ -249,9 +270,8 @@ func unpackBook(book *epub.Book, inputPath, sourceSHA256, outputDir string, opt 
 // until the Markdown is rendered. A variable so tests can lower it.
 var maxSpineBytes = 256 << 20
 
-// loadDocuments parses spine XHTML documents, detects footnotes, and builds a scoped CSS
-// stylesheet per spine file from its linked stylesheets and inline <style> blocks.
-func (u *unpacker) loadDocuments() (map[string]*html.Node, error) {
+// parseSpine parses spine XHTML documents into DOM trees.
+func (u *unpacker) parseSpine() (map[string]*html.Node, error) {
 	docs := make(map[string]*html.Node, len(u.book.Spine))
 	spineBytes := 0
 	for _, filePath := range u.book.Spine {
@@ -275,9 +295,11 @@ func (u *unpacker) loadDocuments() (map[string]*html.Node, error) {
 		}
 		docs[filePath] = doc
 	}
+	return docs, nil
+}
 
-	u.findNotes(docs)
-
+// loadStyles builds a scoped CSS stylesheet per spine file from its linked stylesheets and inline <style> blocks.
+func (u *unpacker) loadStyles(docs map[string]*html.Node) {
 	// Check whether any spine document explicitly links stylesheets via <link rel="stylesheet">.
 	// If none do (e.g. minimal EPUBs), fall back to loading all manifest CSS files per document.
 	anyLinkedCSS := false
@@ -337,8 +359,6 @@ func (u *unpacker) loadDocuments() (map[string]*html.Node, error) {
 		})
 		u.sheets[filePath] = s
 	}
-
-	return docs, nil
 }
 
 func isStylesheetLink(node *html.Node) bool {

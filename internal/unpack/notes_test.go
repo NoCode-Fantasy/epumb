@@ -206,10 +206,11 @@ func TestExtractNotesDoesNotMutateDOM(t *testing.T) {
 		noteRefs:   map[*html.Node]string{},
 		noteBodies: map[*html.Node]bool{},
 	}
-	docs, err := u.loadDocuments()
+	docs, err := u.parseSpine()
 	if err != nil {
 		t.Fatal(err)
 	}
+	u.findNotes(docs)
 	if len(u.noteList) != 1 {
 		t.Fatalf("expected 1 note, got %d", len(u.noteList))
 	}
