@@ -317,13 +317,20 @@ func TestCSSIndentSceneBreaks(t *testing.T) {
 <p class="ind">Eighth indented.</p>
 <p class="ind">Ninth indented.</p>
 <p class="ind">Tenth indented.</p>
-<p class="unknown">Unstyled class (no break).</p>`, nil)
+<p class="unknown">Unstyled class (no break).</p>
+<h2>Appendix</h2>
+<p class="spb">First entry.</p>
+<p class="spb">Second entry.</p>
+<p class="ind">Closing one.</p>
+<p class="ind">Closing two.</p>`, nil)
 
-	if count := strings.Count(got, "\n* * *\n"); count != 3 {
-		t.Errorf("expected 3 CSS scene breaks, got %d:\n%s", count, got)
+	if count := strings.Count(got, "\n* * *\n"); count != 4 {
+		t.Errorf("expected 4 CSS scene breaks, got %d:\n%s", count, got)
 	}
 	for _, want := range []string{
+		"Chapter epigraph.\n\nOpening paragraph.",
 		"Second indented.\n\n* * *\n\nNew scene after indented.\n\nSecond unindented (no break).\n\n* * *\n\nConsecutive spb break.\n\n* * *\n\nAnother consecutive spb break.",
+		"First entry.\n\n* * *\n\nSecond entry.",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in:\n%s", want, got)
