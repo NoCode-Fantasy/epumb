@@ -81,21 +81,13 @@ func unpackBlocksToBlocks(ubs []unpackBlock) []markdown.Block {
 }
 
 func hasAnyImage(blocks []markdown.Block) bool {
-	runsHaveImage := func(runs []markdown.Run) bool {
-		for _, r := range runs {
-			if r.Kind == markdown.RunImage {
-				return true
-			}
-		}
-		return false
-	}
 	for _, b := range blocks {
-		if b.Kind == markdown.KindImage || runsHaveImage(b.Runs) {
+		if b.Kind == markdown.KindImage {
 			return true
 		}
-		for _, row := range b.Rows {
-			for _, cell := range row {
-				if runsHaveImage(cell) {
+		for runs := range b.RunLists() {
+			for _, r := range runs {
+				if r.Kind == markdown.RunImage {
 					return true
 				}
 			}

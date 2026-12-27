@@ -2,6 +2,7 @@
 package markdown
 
 import (
+	"iter"
 	"strings"
 	"unicode"
 )
@@ -89,6 +90,22 @@ type Block struct {
 	Alt       string    // image alt text for KindImage
 	Rows      [][][]Run // cell runs [row][col] for KindTable
 	Header    bool      // true when Rows[0] is a header row (<th>)
+}
+
+// RunLists yields every inline run list in b: Runs, then each table cell.
+func (b Block) RunLists() iter.Seq[[]Run] {
+	return func(yield func([]Run) bool) {
+		if !yield(b.Runs) {
+			return
+		}
+		for _, row := range b.Rows {
+			for _, cell := range row {
+				if !yield(cell) {
+					return
+				}
+			}
+		}
+	}
 }
 
 // IsExternalURL reports whether u is a safe, non-empty external http(s) or mailto URL.

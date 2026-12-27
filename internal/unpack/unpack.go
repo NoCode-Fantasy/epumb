@@ -486,23 +486,16 @@ func imagesAsText(blocks []markdown.Block) []markdown.Block {
 	return out
 }
 
-func collectRunsImages(runs []markdown.Run, dst map[string]bool) {
-	for _, r := range runs {
-		if r.Kind == markdown.RunImage && r.Src != "" {
-			dst[r.Src] = true
-		}
-	}
-}
-
 func collectBlockImages(blocks []markdown.Block, dst map[string]bool) {
 	for _, b := range blocks {
 		if b.Kind == markdown.KindImage && b.Src != "" {
 			dst[b.Src] = true
 		}
-		collectRunsImages(b.Runs, dst)
-		for _, row := range b.Rows {
-			for _, cell := range row {
-				collectRunsImages(cell, dst)
+		for runs := range b.RunLists() {
+			for _, r := range runs {
+				if r.Kind == markdown.RunImage && r.Src != "" {
+					dst[r.Src] = true
+				}
 			}
 		}
 	}
@@ -537,11 +530,8 @@ func filterReferencedNotes(mainBlocks []markdown.Block, notes []extractedNote) [
 		}
 	}
 	for _, b := range mainBlocks {
-		collectRuns(b.Runs)
-		for _, row := range b.Rows {
-			for _, cell := range row {
-				collectRuns(cell)
-			}
+		for runs := range b.RunLists() {
+			collectRuns(runs)
 		}
 	}
 	for len(queue) > 0 {

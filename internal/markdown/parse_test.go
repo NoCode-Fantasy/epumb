@@ -517,6 +517,39 @@ note
 	}
 }
 
+func TestBlockRunLists(t *testing.T) {
+	b := Block{
+		Runs: []Run{{Kind: RunText, Text: "lead"}},
+		Rows: [][][]Run{
+			{{{Kind: RunText, Text: "r0c0"}}, {{Kind: RunText, Text: "r0c1"}}},
+			{{{Kind: RunText, Text: "r1c0"}}, {{Kind: RunText, Text: "r1c1"}}},
+		},
+	}
+
+	var got []string
+	for runs := range b.RunLists() {
+		got = append(got, PlainText(runs))
+	}
+	want := []string{"lead", "r0c0", "r0c1", "r1c0", "r1c1"}
+	if len(got) != len(want) {
+		t.Fatalf("got %d lists %v, want %d %v", len(got), got, len(want), want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+
+	count := 0
+	for range b.RunLists() {
+		count++
+		break
+	}
+	if count != 1 {
+		t.Fatalf("early break yielded %d times, want 1", count)
+	}
+}
+
 func FuzzParseMD(f *testing.F) {
 	f.Add(sampleMarkdown)
 	f.Add("---\n:::\n[^a]: [^a]\n# [^a]\n| _ |\n")
