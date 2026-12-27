@@ -33,6 +33,8 @@ var (
 type unpackBlock struct {
 	block    markdown.Block
 	fontSize float64
+	indent   float64
+	noIndent bool
 	isPart   bool
 }
 
@@ -233,6 +235,8 @@ func (w *walker) paragraph(runs []markdown.Run, ctx walkContext, kind markdown.B
 			Runs:      runs,
 		},
 		fontSize: ctx.style.size,
+		indent:   ctx.style.indent,
+		noIndent: ctx.style.noIndent,
 	})
 }
 

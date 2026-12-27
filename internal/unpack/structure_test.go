@@ -212,3 +212,126 @@ func TestShortH1ChapterNotPromotedToPart(t *testing.T) {
 		t.Errorf("heading-only h1 page (with epigraph) should stay #, got:\n%s", partOnly)
 	}
 }
+
+func TestH3ChapterPromotedWhenInTOC(t *testing.T) {
+	dir := t.TempDir()
+	inPath := filepath.Join(dir, "h3chap.epub")
+	outDir := filepath.Join(dir, "out")
+	writeTestZip(t, inPath, map[string]string{
+		"META-INF/container.xml": `<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>`,
+		"content.opf": `<package version="2.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>H3 Book</dc:title><dc:language>tr</dc:language></metadata>
+<manifest>
+  <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+  <item id="p1" href="part.xhtml" media-type="application/xhtml+xml"/>
+  <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+  <item id="c2" href="extra.xhtml" media-type="application/xhtml+xml"/>
+</manifest>
+<spine toc="ncx"><itemref idref="p1"/><itemref idref="c1"/><itemref idref="c2"/></spine></package>`,
+		"toc.ncx": `<ncx><navMap>
+  <navPoint id="n1"><navLabel><text>1. KISIM</text></navLabel><content src="part.xhtml"/>
+    <navPoint id="n2"><navLabel><text>BİRİNCİ BÖLÜM</text></navLabel><content src="ch1.xhtml"/></navPoint>
+  </navPoint>
+</navMap></ncx>`,
+		"part.xhtml":  `<html><body><h2>1. KISIM</h2><p class="epigraph">Motto.</p></body></html>`,
+		"ch1.xhtml":   `<html><body><h3>BİRİNCİ BÖLÜM</h3><p>Body.</p></body></html>`,
+		"extra.xhtml": `<html><body><h3>Ara Not</h3><p>Unlisted section.</p></body></html>`,
+	})
+	if _, err := Unpack(inPath, outDir, Options{}); err != nil {
+		t.Fatal(err)
+	}
+	got := readTestFile(t, filepath.Join(outDir, "book.md"))
+	for _, want := range []string{"\n# 1. KISIM\n", "\n## BİRİNCİ BÖLÜM\n", "\n### Ara Not\n"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+}
+
+func TestInChapterNumberedHeadingsAndSplitPartTitles(t *testing.T) {
+	dir := t.TempDir()
+	inPath := filepath.Join(dir, "locke.epub")
+	outDir := filepath.Join(dir, "out")
+	writeTestZip(t, inPath, map[string]string{
+		"META-INF/container.xml": `<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>`,
+		"content.opf": `<package version="2.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Locke</dc:title><dc:language>tr</dc:language></metadata>
+<manifest>
+  <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+  <item id="p1" href="part.xhtml" media-type="application/xhtml+xml"/>
+  <item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+  <item id="om" href="omni.xhtml" media-type="application/xhtml+xml"/>
+</manifest>
+<spine toc="ncx"><itemref idref="p1"/><itemref idref="c1"/><itemref idref="om"/></spine></package>`,
+		"toc.ncx": `<ncx><navMap>
+  <navPoint id="n1"><navLabel><text>I. Kitap: Hırs</text></navLabel><content src="part.xhtml"/>
+    <navPoint id="n2"><navLabel><text>Giriş: Çok Fazla Çalan Çocuk</text></navLabel><content src="ch1.xhtml"/></navPoint>
+  </navPoint>
+  <navPoint id="n3"><navLabel><text>Omni 1</text></navLabel><content src="omni.xhtml#a"/></navPoint>
+  <navPoint id="n4"><navLabel><text>Omni 2</text></navLabel><content src="omni.xhtml#b"/></navPoint>
+</navMap></ncx>`,
+		"part.xhtml": `<html><body><h1>I. KİTAP</h1><h1>HIRS</h1><div class="epigraph"><p>Epigraph.</p></div></body></html>`,
+		"ch1.xhtml":  `<html><body><h1>GİRİŞ</h1><h1>ÇOK FAZLA ÇALAN ÇOCUK</h1><h1>1</h1><p>First.</p><h1>2</h1><p>Second.</p></body></html>`,
+		"omni.xhtml": `<html><body><h1 id="a">Omni 1</h1><p>One.</p><h1 id="b">Omni 2</h1><p>Two.</p></body></html>`,
+	})
+	if _, err := Unpack(inPath, outDir, Options{}); err != nil {
+		t.Fatal(err)
+	}
+	got := readTestFile(t, filepath.Join(outDir, "book.md"))
+	for _, want := range []string{
+		"\n# I. Kitap: Hırs\n",
+		"\n## Giriş: Çok Fazla Çalan Çocuk\n",
+		"\n### 1\n",
+		"\n### 2\n",
+		"\n## Omni 1\n",
+		"\n## Omni 2\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
+	}
+}
+
+func TestCSSIndentSceneBreaks(t *testing.T) {
+	got, _ := unpackBody(t, `<style>
+.ind { text-indent: 1em; margin: 0 }
+.noind { text-indent: 0; margin-top: 1em }
+.sub { text-indent: 0; margin-left: 1em }
+</style>
+<h2>Chapter</h2>
+<p class="noind">Opening paragraph.</p>
+<p class="ind">First indented.</p>
+<p class="ind">Second indented.</p>
+<p class="noind">New scene after indented.</p>
+<p class="noind">Second unindented (no break).</p>
+<p class="ind">Third indented.</p>
+<p class="sub">Left-margined sub-item (no break).</p>
+<p class="ind">Fourth indented.</p>
+<blockquote><p class="ind">Quoted.</p></blockquote>
+<p class="noind">After quote (no break).</p>
+<p class="ind">Fifth indented.</p>
+<p class="ind">Sixth indented.</p>
+<p class="ind">Seventh indented.</p>
+<p class="unknown">Unstyled class (no break).</p>`, nil)
+
+	if count := strings.Count(got, "\n* * *\n"); count != 1 {
+		t.Errorf("expected 1 CSS scene break, got %d:\n%s", count, got)
+	}
+	if !strings.Contains(got, "Second indented.\n\n* * *\n\nNew scene after indented.") {
+		t.Errorf("scene break placed in wrong position:\n%s", got)
+	}
+
+	// Predominantly unindented section with an indented poem must not insert breaks.
+	unindented, _ := unpackBody(t, `<style>
+.ind { text-indent: 1em }
+.plain { text-indent: 0 }
+</style>
+<h2>Prose</h2>
+<p class="plain">One.</p>
+<p class="ind">Poem 1.</p>
+<p class="ind">Poem 2.</p>
+<p class="plain">Back to prose.</p>
+<p class="plain">Two.</p>
+<p class="plain">Three.</p>`, nil)
+	if strings.Contains(unindented, "* * *") {
+		t.Errorf("predominantly unindented section should not get scene breaks:\n%s", unindented)
+	}
+}

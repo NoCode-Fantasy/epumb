@@ -423,8 +423,8 @@ func matchesChain(parts []selPart, ancestors []ancestor, tag, id string, classes
 type style struct {
 	italic, bold, underline, strike, code bool
 	align                                 string
-	size                                  float64
-	float, inset, hidden                  bool // non-inherited element properties
+	size, indent                          float64
+	float, inset, hidden, noIndent        bool // non-inherited element properties
 }
 
 var fontSizeKeywords = map[string]float64{
@@ -458,8 +458,7 @@ func parseLength(val string) float64 {
 	return 0
 }
 
-// hasInsetMargins reports whether both horizontal margins are at least ~0.9em (e.g. blockquotes/epigraphs).
-func hasInsetMargins(merged declarations) bool {
+func horizontalMargins(merged declarations) (float64, float64) {
 	left, right := merged["margin-left"], merged["margin-right"]
 	if f := strings.Fields(merged["margin"]); len(f) > 0 {
 		horiz := f[min(1, len(f)-1)]
@@ -473,7 +472,13 @@ func hasInsetMargins(merged declarations) bool {
 			right = horiz
 		}
 	}
-	return parseLength(left) >= 0.9 && parseLength(right) >= 0.9
+	return parseLength(left), parseLength(right)
+}
+
+// hasInsetMargins reports whether both horizontal margins are at least ~0.9em (e.g. blockquotes/epigraphs).
+func hasInsetMargins(merged declarations) bool {
+	left, right := horizontalMargins(merged)
+	return left >= 0.9 && right >= 0.9
 }
 
 // compute resolves style without ancestor or id context.
@@ -485,7 +490,7 @@ func (s *sheet) compute(parent style, tag string, classes []string, inlineCSS st
 // simple, compound, ID, and descendant/child stylesheet rules, and inline style attributes.
 func (s *sheet) computeWithAncestors(parent style, ancestors []ancestor, tag, id string, classes []string, inlineCSS string) style {
 	st := parent
-	st.float, st.inset, st.hidden = false, false, false
+	st.float, st.inset, st.hidden, st.noIndent = false, false, false, false
 
 	switch tag {
 	case "i", "em", "cite", "dfn":
@@ -572,6 +577,11 @@ func (s *sheet) computeWithAncestors(parent style, ancestors []ancestor, tag, id
 		if emSize := parseLength(val); emSize > 0 {
 			st.size = emSize
 		}
+	}
+	if val := merged["text-indent"]; val != "" && val != "inherit" {
+		st.indent = parseLength(val)
+		left, _ := horizontalMargins(merged)
+		st.noIndent = st.indent == 0 && left == 0
 	}
 
 	st.float = merged["float"] == "left" || merged["float"] == "right"

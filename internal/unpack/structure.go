@@ -207,9 +207,10 @@ func (u *unpacker) applyRules(sections []*walker, coverName *string) (mainBlocks
 		if len(ubs) == 0 || isNotesOnly(w, ubs) {
 			continue
 		}
+		ubs = insertIndentSceneBreaks(ubs)
 
 		tocLabel := u.book.TOC[filePath]
-		blocks := u.sectionHeading(ubs, tocLabel, u.book.TOCParts[filePath])
+		blocks := u.sectionHeading(ubs, tocLabel, u.book.TOCParts[filePath], u.book.TOCMulti[filePath])
 
 		if reason := u.nonBookReason(filePath, tocLabel, blocks, hasSubstantialBody); reason != "" && !u.opt.KeepAll {
 			removedBlocks = append(removedBlocks, blocks...)
@@ -241,42 +242,46 @@ func (u *unpacker) applyRules(sections []*walker, coverName *string) (mainBlocks
 // Section Headings
 // ============================================================================
 
+func isPureNumber(s string) bool {
+	s = strings.TrimSpace(s)
+	return s != "" && strings.Trim(s, "0123456789") == ""
+}
+
+// insertIndentSceneBreaks inserts a scene break before an explicitly unindented plain paragraph
+// that immediately follows an indented plain paragraph inside predominantly indented prose.
+func insertIndentSceneBreaks(ubs []unpackBlock) []unpackBlock {
+	totalPlain, indented := 0, 0
+	for _, ub := range ubs {
+		if ub.block.Kind == markdown.KindParagraph && ub.block.Wrap == "" {
+			totalPlain++
+			if ub.indent > 0 {
+				indented++
+			}
+		}
+	}
+	if indented < 2 || indented*2 <= totalPlain {
+		return ubs
+	}
+	out := make([]unpackBlock, 0, len(ubs))
+	for i, ub := range ubs {
+		if i > 0 && ub.block.Kind == markdown.KindParagraph && ub.block.Wrap == "" && ub.noIndent &&
+			ubs[i-1].block.Kind == markdown.KindParagraph && ubs[i-1].block.Wrap == "" && ubs[i-1].indent > 0 {
+			out = append(out, unpackBlock{block: markdown.Block{Kind: markdown.KindBreak}})
+		}
+		out = append(out, ub)
+	}
+	return out
+}
+
 // sectionHeading determines the main heading of a spine file, normalizes heading levels,
 // merges consecutive split headings, and moves the heading to the top when appropriate.
-func (u *unpacker) sectionHeading(ubs []unpackBlock, tocLabel string, isTOCPart bool) []markdown.Block {
+func (u *unpacker) sectionHeading(ubs []unpackBlock, tocLabel string, isTOCPart, tocMulti bool) []markdown.Block {
 	lang := u.book.MetaValue("language")
 	isHeadingOnlyPage := !hasBodyContent(unpackBlocksToBlocks(ubs))
 	firstIdx := slices.IndexFunc(ubs, func(ub unpackBlock) bool { return ub.block.Kind == markdown.KindHeading })
 
-	seenH1 := false
-	for i := range ubs {
-		if ubs[i].block.Kind != markdown.KindHeading {
-			continue
-		}
-		switch {
-		case ubs[i].isPart:
-			ubs[i].block.Level = 1
-			ubs[i].isPart = false
-		case isTOCPart && i == firstIdx:
-			seenH1 = seenH1 || ubs[i].block.Level == 1
-			ubs[i].block.Level = 1
-		case ubs[i].block.Level == 1 && isHeadingOnlyPage:
-			seenH1 = true
-		case ubs[i].block.Level <= 2:
-			seenH1 = seenH1 || ubs[i].block.Level == 1
-			if ubs[i].block.Level == 2 && seenH1 {
-				ubs[i].block.Level = 3
-			} else {
-				ubs[i].block.Level = 2
-			}
-		default:
-			ubs[i].block.Level = 3
-		}
-	}
-
-	blocks := unpackBlocksToBlocks(ubs)
-
 	if firstIdx < 0 {
+		blocks := unpackBlocksToBlocks(ubs)
 		findCandidate := func(matchFn func(unpackBlock) bool) int {
 			for i, ub := range ubs {
 				if ub.block.Kind != markdown.KindParagraph {
@@ -319,20 +324,95 @@ func (u *unpacker) sectionHeading(ubs []unpackBlock, tocLabel string, isTOCPart 
 		default:
 			return blocks
 		}
+
+		h := blocks[firstIdx]
+		h.Wrap = ""
+		if tocLabel != "" && !hasInlineStyle(h.Runs) && normalizeKey(tocLabel, lang) == normalizeKey(markdown.PlainText(h.Runs), lang) {
+			h.Runs = []markdown.Run{{Kind: markdown.RunText, Text: tocLabel}}
+		}
+		for _, prior := range blocks[:firstIdx] {
+			if prior.Kind == markdown.KindParagraph && prior.Wrap == "" {
+				return slices.Replace(blocks, firstIdx, firstIdx+1, h)
+			}
+		}
+		return slices.Insert(slices.Concat(blocks[:firstIdx], blocks[firstIdx+1:]), 0, h)
 	}
 
-	h := blocks[firstIdx]
+	baseRawLevel := ubs[firstIdx].block.Level
+	wasPart := ubs[firstIdx].isPart
+	var openLevel int
+	switch {
+	case wasPart:
+		openLevel = 1
+		ubs[firstIdx].isPart = false
+	case isTOCPart:
+		openLevel = 1
+	case baseRawLevel == 1 && isHeadingOnlyPage:
+		openLevel = 1
+	case baseRawLevel <= 2 || tocLabel != "":
+		openLevel = 2
+	default:
+		openLevel = 3
+	}
+	ubs[firstIdx].block.Level = openLevel
+	seenH1 := baseRawLevel == 1 && !wasPart
+
+	tocKey := ""
+	if tocLabel != "" {
+		tocKey = normalizeKey(tocLabel, lang)
+	}
+
+	h := ubs[firstIdx].block
 	h.Wrap = ""
 	endIdx := firstIdx + 1
-	for endIdx < len(blocks) && blocks[endIdx].Kind == markdown.KindHeading && blocks[endIdx].Level == h.Level {
-		merged := make([]markdown.Run, 0, len(h.Runs)+1+len(blocks[endIdx].Runs))
+	for endIdx < len(ubs) && ubs[endIdx].block.Kind == markdown.KindHeading && !ubs[endIdx].isPart {
+		nextRaw := ubs[endIdx].block.Level
+		compatible := nextRaw == baseRawLevel || (openLevel == 3 && nextRaw >= 3) || (baseRawLevel == 2 && nextRaw == 1)
+		if !compatible {
+			break
+		}
+		if tocKey != "" && normalizeKey(markdown.PlainText(h.Runs), lang) == tocKey {
+			break
+		}
+		nextText := markdown.PlainText(ubs[endIdx].block.Runs)
+		if isPureNumber(nextText) && (tocKey == "" || normalizeKey(markdown.PlainText(h.Runs)+" "+nextText, lang) != tocKey) {
+			break
+		}
+		merged := make([]markdown.Run, 0, len(h.Runs)+1+len(ubs[endIdx].block.Runs))
 		merged = append(merged, h.Runs...)
 		merged = append(merged, markdown.Run{Kind: markdown.RunText, Text: " "})
-		merged = append(merged, blocks[endIdx].Runs...)
+		merged = append(merged, ubs[endIdx].block.Runs...)
 		h.Runs = markdown.Normalize(merged)
 		endIdx++
 	}
-	if tocLabel != "" && !hasInlineStyle(h.Runs) && normalizeKey(tocLabel, lang) == normalizeKey(markdown.PlainText(h.Runs), lang) {
+
+	singleTOCFile := tocLabel != "" && !tocMulti && len(u.book.TOC) > 1
+	for i := endIdx; i < len(ubs); i++ {
+		if ubs[i].block.Kind != markdown.KindHeading {
+			continue
+		}
+		switch {
+		case ubs[i].isPart:
+			ubs[i].block.Level = 1
+			ubs[i].isPart = false
+		case singleTOCFile || isPureNumber(markdown.PlainText(ubs[i].block.Runs)):
+			ubs[i].block.Level = 3
+		case ubs[i].block.Level == 1 && isHeadingOnlyPage:
+			seenH1 = true
+		case ubs[i].block.Level <= 2:
+			seenH1 = seenH1 || ubs[i].block.Level == 1
+			if ubs[i].block.Level == 2 && seenH1 {
+				ubs[i].block.Level = 3
+			} else {
+				ubs[i].block.Level = 2
+			}
+		default:
+			ubs[i].block.Level = 3
+		}
+	}
+
+	blocks := unpackBlocksToBlocks(ubs)
+	if tocKey != "" && !hasInlineStyle(h.Runs) && tocKey == normalizeKey(markdown.PlainText(h.Runs), lang) {
 		h.Runs = []markdown.Run{{Kind: markdown.RunText, Text: tocLabel}}
 	}
 	for _, prior := range blocks[:firstIdx] {
