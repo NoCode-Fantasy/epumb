@@ -560,6 +560,8 @@ func FuzzParseMD(f *testing.F) {
 	f.Add("|\n|----______")
 	f.Add("> quote\n\n* item\n  5. nested\n\n[link](https://example.com) ~~strike~~ #### deep\n")
 	f.Add("~~~  ~~")
+	f.Add("\\~~~0~~")
+	f.Add("~~\\\\\\~~~")
 	f.Add("<!-- comment -->\n\n<!--\nmulti\n-->\n\n+ item\n  3) nested\n")
 	f.Add("<!--\nnot\n--> trailing text\n")
 	f.Fuzz(func(t *testing.T, s string) {

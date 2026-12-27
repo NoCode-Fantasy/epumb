@@ -44,8 +44,7 @@ func EscapeText(s string) string {
 		if i+1 < len(runes) {
 			next = runes[i+1]
 		}
-		if ch == '\\' || ch == '*' || ch == '_' || ch == '`' ||
-			(ch == '~' && (next == '~' || (i > 0 && runes[i-1] == '~'))) ||
+		if ch == '\\' || ch == '*' || ch == '_' || ch == '`' || ch == '~' ||
 			(ch == '<' && (next == '/' || next == '!' || unicode.IsLetter(next))) ||
 			(ch == '[' && (next == '^' || (i > 0 && runes[i-1] == '!') || hasLinkClose(runes[i+1:]))) {
 			b.WriteByte('\\')
@@ -214,16 +213,7 @@ func InlineMD(runs []Run) string {
 					b.WriteString(t.open)
 				}
 			}
-			escaped := EscapeText(core)
-			if r.Style.Has(StyleStrike) {
-				if strings.HasPrefix(escaped, "~") {
-					escaped = `\` + escaped
-				}
-				if strings.HasSuffix(escaped, "~") && !strings.HasSuffix(escaped, `\~`) {
-					escaped = escaped[:len(escaped)-1] + `\~`
-				}
-			}
-			b.WriteString(escaped)
+			b.WriteString(EscapeText(core))
 			for i := len(tags) - 1; i >= 0; i-- {
 				if tags[i].on {
 					b.WriteString(tags[i].close)
