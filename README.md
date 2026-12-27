@@ -2,7 +2,7 @@
 
 EPUB 2/3 -> editable Markdown archive (`book.md` + `images/`) -> reproducible EPUB 3.
 
-Single-binary Go CLI with one external dependency (`golang.org/x/net/html`). Strips messy publisher HTML/CSS while preserving structure, inline formatting, metadata, footnotes, tables, lists, code, images, fonts, and RTL reading direction.
+Single-binary Go CLI with two external dependencies (`golang.org/x/net/html`, `golang.org/x/image/tiff`). Strips messy publisher HTML/CSS while preserving structure, inline formatting, metadata, footnotes, tables, lists, code, images, fonts, and RTL reading direction.
 
 ```text
 UNPACK:

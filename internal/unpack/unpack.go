@@ -12,6 +12,7 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
+	_ "golang.org/x/image/tiff"
 	"io"
 	"os"
 	"path"
@@ -126,9 +127,10 @@ type unpacker struct {
 	opt        Options
 	rtl        bool
 	sheets     map[string]*sheet // per-spine-file CSS rules
-	outDir     string
-	images     map[string]string // archive zip path -> images/name
-	usedNames  map[string]bool
+	outDir          string
+	images          map[string]string // archive zip path -> images/name
+	convertedImages map[string][]byte // archive zip path -> PNG bytes converted from TIFF
+	usedNames       map[string]bool
 	unknown    map[string]*classStat
 	warn       []string
 	warned     map[string]bool
@@ -195,9 +197,10 @@ func newUnpacker(book *epub.Book, opt Options, outDir string) *unpacker {
 		opt:        opt,
 		rtl:        epub.IsRTL(book.MetaValue("direction"), book.MetaValue("language")),
 		outDir:     outDir,
-		sheets:     map[string]*sheet{},
-		images:     map[string]string{},
-		usedNames:  map[string]bool{},
+		sheets:          map[string]*sheet{},
+		images:          map[string]string{},
+		convertedImages: map[string][]byte{},
+		usedNames:       map[string]bool{},
 		unknown:    map[string]*classStat{},
 		noteRefs:   map[*html.Node]string{},
 		noteBodies: map[*html.Node]bool{},
@@ -555,13 +558,27 @@ func (u *unpacker) registerArchiveImage(archivePath string) string {
 	}
 
 	ext := strings.ToLower(path.Ext(archivePath))
-	if epub.ImageTypes[ext] == "" {
+	if epub.ImageTypes[ext] == "" && !epub.IsTIFFExt(ext) {
 		ext = epub.ImageExtForMIME(u.book.MediaTypes[archivePath])
 	}
-	if epub.ImageTypes[ext] == "" {
+	if epub.ImageTypes[ext] == "" && !epub.IsTIFFExt(ext) {
 		if data, err := u.book.Read(archivePath); err == nil {
 			ext = detectImageExt(data)
 		}
+	}
+	if epub.IsTIFFExt(ext) {
+		data, err := u.book.Read(archivePath)
+		if err != nil {
+			u.warn = append(u.warn, "skipped unreadable TIFF image: "+archivePath)
+			return ""
+		}
+		pngData, err := epub.TIFFToPNG(data)
+		if err != nil {
+			u.warn = append(u.warn, "skipped unreadable TIFF image: "+archivePath)
+			return ""
+		}
+		u.convertedImages[archivePath] = pngData
+		ext = ".png"
 	}
 	if epub.ImageTypes[ext] == "" {
 		u.warn = append(u.warn, "skipped unsupported image: "+archivePath)
@@ -648,9 +665,13 @@ func (u *unpacker) writeReferencedImages(referenced map[string]bool) (int, error
 		if !referenced[outName] {
 			continue
 		}
-		data, err := u.book.Read(archivePath)
-		if err != nil {
-			return writtenCount, err
+		data, ok := u.convertedImages[archivePath]
+		if !ok {
+			var err error
+			data, err = u.book.Read(archivePath)
+			if err != nil {
+				return writtenCount, err
+			}
 		}
 		if writtenCount == 0 {
 			if err := os.MkdirAll(imagesDir, 0o755); err != nil {

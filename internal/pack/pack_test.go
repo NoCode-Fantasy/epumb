@@ -2,14 +2,20 @@ package pack
 
 import (
 	"archive/zip"
+	"bytes"
 	"epumb/internal/epub"
 	"epumb/internal/markdown"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"golang.org/x/image/tiff"
 )
 
 func readEntry(t *testing.T, zr *zip.ReadCloser, name string) string {
@@ -558,5 +564,47 @@ See [Site](https://example.com) and ~~old~~.
 		if _, err := Pack(badDir, filepath.Join(dir, tc.name+".epub"), Options{}); err == nil || !strings.Contains(err.Error(), "unclosed <!-- comment") {
 			t.Errorf("%s: expected unclosed comment error, got %v", tc.name, err)
 		}
+	}
+}
+
+func TestPackConvertsTIFFToPNG(t *testing.T) {
+	dir := t.TempDir()
+	srcDir := filepath.Join(dir, "book")
+	os.MkdirAll(filepath.Join(srcDir, "images"), 0o755)
+
+	var tiffBuf bytes.Buffer
+	img := image.NewRGBA(image.Rect(0, 0, 4, 4))
+	img.Set(0, 0, color.RGBA{10, 20, 30, 255})
+	if err := tiff.Encode(&tiffBuf, img, nil); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(srcDir, "images", "scan.tiff"), tiffBuf.Bytes(), 0o644)
+	os.WriteFile(filepath.Join(srcDir, "book.md"), []byte("---\ntitle: TIFF Book\nlanguage: en\n---\n\n## One\n\n![Scan](images/scan.tiff)\n"), 0o644)
+
+	out := filepath.Join(dir, "out.epub")
+	if _, err := Pack(srcDir, out, Options{}); err != nil {
+		t.Fatal(err)
+	}
+
+	zr, err := zip.OpenReader(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zr.Close()
+
+	opf := readEntry(t, zr, "OEBPS/content.opf")
+	if !strings.Contains(opf, `href="images/scan.png" media-type="image/png"`) {
+		t.Errorf("expected PNG manifest item in OPF:\n%s", opf)
+	}
+	if strings.Contains(opf, "image/tiff") {
+		t.Errorf("unexpected image/tiff in OPF:\n%s", opf)
+	}
+	ch := readEntry(t, zr, "OEBPS/text/ch001.xhtml")
+	if !strings.Contains(ch, `src="../images/scan.png"`) {
+		t.Errorf("expected PNG img src in ch001.xhtml:\n%s", ch)
+	}
+	pngData := readEntry(t, zr, "OEBPS/images/scan.png")
+	if _, err := png.Decode(strings.NewReader(pngData)); err != nil {
+		t.Errorf("packed scan.png is not valid PNG: %v", err)
 	}
 }

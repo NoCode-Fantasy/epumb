@@ -61,8 +61,12 @@ func (p *packer) registerImage(src string) string {
 		return existing
 	}
 	ext := path.Ext(src)
+	outExt := strings.ToLower(ext)
+	if epub.IsTIFFExt(outExt) {
+		outExt = ".png"
+	}
 	stem := strings.TrimSuffix(path.Base(src), ext)
-	outName := "images/" + epub.UniqueName(p.usedNames, stem, strings.ToLower(ext))
+	outName := "images/" + epub.UniqueName(p.usedNames, stem, outExt)
 	p.names[src] = outName
 	p.images = append(p.images, src)
 	return outName

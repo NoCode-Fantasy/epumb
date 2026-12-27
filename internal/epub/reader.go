@@ -7,12 +7,14 @@ import (
 	"bytes"
 	"encoding/xml"
 	"fmt"
+	"image/png"
 	"io"
 	"net/url"
 	"path"
 	"slices"
 	"strings"
 
+	"golang.org/x/image/tiff"
 	"golang.org/x/net/html"
 )
 
@@ -170,7 +172,7 @@ func checkZipLimits(files []*zip.File, maxEntries int, maxTotal uint64) error {
 	return nil
 }
 
-// ImageTypes maps supported EPUB image extensions to their MIME types.
+// ImageTypes maps EPUB 3 core image extensions to their MIME types.
 var ImageTypes = map[string]string{
 	".jpg":  "image/jpeg",
 	".jpeg": "image/jpeg",
@@ -178,9 +180,34 @@ var ImageTypes = map[string]string{
 	".gif":  "image/gif",
 	".svg":  "image/svg+xml",
 	".webp": "image/webp",
-	// shortcut: raw image/tiff pass-through (non-core EPUB 3 media type), convert via x/image/tiff if readers reject .tiff
-	".tif":  "image/tiff",
-	".tiff": "image/tiff",
+}
+
+// IsTIFFExt reports whether ext is a TIFF filename extension.
+func IsTIFFExt(ext string) bool {
+	ext = strings.ToLower(ext)
+	return ext == ".tif" || ext == ".tiff"
+}
+
+const maxTIFFPixels = 50_000_000
+
+// TIFFToPNG decodes a TIFF image and encodes it as PNG for EPUB 3 compatibility.
+func TIFFToPNG(data []byte) ([]byte, error) {
+	cfg, err := tiff.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > maxTIFFPixels {
+		return nil, fmt.Errorf("invalid or oversized TIFF dimensions (%dx%d)", cfg.Width, cfg.Height)
+	}
+	img, err := tiff.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	var out bytes.Buffer
+	if err := png.Encode(&out, img); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
 }
 
 // FontTypes maps supported EPUB font extensions to their MIME types.

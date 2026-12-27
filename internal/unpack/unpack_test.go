@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/image/tiff"
 )
 
 func TestUnpackMessyAndNoOverwrite(t *testing.T) {
@@ -245,6 +247,13 @@ func TestUnpackExtensionlessAndUnsupportedImagesAndImageOnlyTOC(t *testing.T) {
 	inPath := filepath.Join(dir, "imgs.epub")
 	outDir := filepath.Join(dir, "out")
 
+	var tiffBuf bytes.Buffer
+	img := image.NewRGBA(image.Rect(0, 0, 4, 4))
+	img.Set(0, 0, color.RGBA{10, 20, 30, 255})
+	if err := tiff.Encode(&tiffBuf, img, nil); err != nil {
+		t.Fatal(err)
+	}
+
 	writeTestZip(t, inPath, map[string]string{
 		"META-INF/container.xml": `<container><rootfiles><rootfile full-path="O/b.opf"/></rootfiles></container>`,
 		"O/b.opf": `<package version="3.0"><metadata><dc:title>Imgs</dc:title><dc:language>en</dc:language></metadata>
@@ -254,13 +263,15 @@ func TestUnpackExtensionlessAndUnsupportedImagesAndImageOnlyTOC(t *testing.T) {
   <item id="i1" href="img001" media-type="image/jpeg"/>
   <item id="i2" href="bad.bmp" media-type="image/bmp"/>
   <item id="i3" href="scan.tiff" media-type="image/tiff"/>
+  <item id="i4" href="corrupt.tiff" media-type="image/tiff"/>
 </manifest>
 <spine><itemref idref="nav"/><itemref idref="c1"/><itemref idref="c1"/></spine></package>`,
-		"O/nav.xhtml": `<html><body><nav epub:type="toc"><ol><li><a href="map.xhtml">World Map</a></li></ol></nav></body></html>`,
-		"O/map.xhtml": `<html><body><p><img src="img001" alt="Map"/></p><p><img src="scan.tiff" alt="Scan"/></p><p><img src="bad.bmp" alt="Bad"/></p></body></html>`,
-		"O/img001":    "\xff\xd8\xff\xe0jpeg",
-		"O/scan.tiff": "II*\x00tiff",
-		"O/bad.bmp":   "BMbytes",
+		"O/nav.xhtml":    `<html><body><nav epub:type="toc"><ol><li><a href="map.xhtml">World Map</a></li></ol></nav></body></html>`,
+		"O/map.xhtml":    `<html><body><p><img src="img001" alt="Map"/></p><p><img src="scan.tiff" alt="Scan"/></p><p><img src="corrupt.tiff" alt="Corrupt"/></p><p><img src="bad.bmp" alt="Bad"/></p></body></html>`,
+		"O/img001":       "\xff\xd8\xff\xe0jpeg",
+		"O/scan.tiff":    tiffBuf.String(),
+		"O/corrupt.tiff": "II*\x00corrupt",
+		"O/bad.bmp":      "BMbytes",
 	})
 
 	report, err := Unpack(inPath, outDir, Options{})
@@ -274,11 +285,18 @@ func TestUnpackExtensionlessAndUnsupportedImagesAndImageOnlyTOC(t *testing.T) {
 	if strings.Count(got, "## World Map") != 1 {
 		t.Errorf("expected image-only chapter TOC heading exactly once (deduped spine):\n%s", got)
 	}
-	if !strings.Contains(got, "![Map](images/img001.jpg)") || !strings.Contains(got, "![Scan](images/scan.tiff)") {
-		t.Errorf("expected .jpg and .tiff images in book.md:\n%s", got)
+	if !strings.Contains(got, "![Map](images/img001.jpg)") || !strings.Contains(got, "![Scan](images/scan.png)") {
+		t.Errorf("expected .jpg and converted .png images in book.md:\n%s", got)
 	}
-	if strings.Contains(got, "bad.bmp") {
-		t.Errorf("unsupported .bmp image should be skipped:\n%s", got)
+	pngBytes, err := os.ReadFile(filepath.Join(outDir, "images", "scan.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := png.Decode(bytes.NewReader(pngBytes)); err != nil {
+		t.Errorf("converted scan.png is not valid PNG: %v", err)
+	}
+	if strings.Contains(got, "bad.bmp") || strings.Contains(got, "corrupt.tiff") {
+		t.Errorf("unsupported/corrupt images should be skipped:\n%s", got)
 	}
 	for _, tc := range []struct {
 		data []byte

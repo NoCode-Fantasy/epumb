@@ -468,6 +468,12 @@ func (p *packer) packImages(inputFS fs.FS, opf *opfBuilder, opt Options, coverOu
 		if err != nil {
 			return "", 0, fmt.Errorf("could not read image: %s: %w", srcPath, err)
 		}
+		if epub.IsTIFFExt(path.Ext(srcPath)) {
+			data, err = epub.TIFFToPNG(data)
+			if err != nil {
+				return "", 0, fmt.Errorf("could not convert TIFF image: %s: %w", srcPath, err)
+			}
+		}
 
 		if opt.JPEGQuality > 0 && mediaType == "image/jpeg" {
 			if recompressed, ok := recompressJPEG(data, opt.JPEGQuality); ok {
