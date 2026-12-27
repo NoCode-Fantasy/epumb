@@ -294,10 +294,12 @@ func TestCSSIndentSceneBreaks(t *testing.T) {
 .ind { text-indent: 1em; margin: 0 }
 .noind { text-indent: 0; margin: 0 }
 .spb { text-indent: 0; margin-top: 1.5em }
+.epi { text-indent: 0; margin-top: 3em }
 .sub { text-indent: 0; margin-left: 1em }
 </style>
 <h2>Chapter</h2>
-<p class="noind">Opening paragraph.</p>
+<p class="epi">Chapter epigraph.</p>
+<p class="spb">Opening paragraph.</p>
 <p class="ind">First indented.</p>
 <p class="ind">Second indented.</p>
 <p class="noind">New scene after indented.</p>
@@ -314,6 +316,7 @@ func TestCSSIndentSceneBreaks(t *testing.T) {
 <p class="ind">Seventh indented.</p>
 <p class="ind">Eighth indented.</p>
 <p class="ind">Ninth indented.</p>
+<p class="ind">Tenth indented.</p>
 <p class="unknown">Unstyled class (no break).</p>`, nil)
 
 	if count := strings.Count(got, "\n* * *\n"); count != 3 {

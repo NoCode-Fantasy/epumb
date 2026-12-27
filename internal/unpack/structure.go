@@ -248,11 +248,15 @@ func isPureNumber(s string) bool {
 	return s != "" && strings.Trim(s, "0123456789") == ""
 }
 
+func isPlainParagraph(ub unpackBlock) bool {
+	return ub.block.Kind == markdown.KindParagraph && ub.block.Wrap == ""
+}
+
 func isIndentedProse(sections []*walker) bool {
 	totalPlain, indented := 0, 0
 	for _, w := range sections {
 		for _, ub := range w.blocks {
-			if ub.block.Kind == markdown.KindParagraph && ub.block.Wrap == "" {
+			if isPlainParagraph(ub) {
 				totalPlain++
 				if ub.indent > 0 {
 					indented++
@@ -263,21 +267,33 @@ func isIndentedProse(sections []*walker) bool {
 	return indented >= 2 && indented*2 > totalPlain
 }
 
+// startsScene reports whether cur begins a new scene after prev inside an indented-prose section.
+// flowing is true once indented prose has started since the last heading.
+func startsScene(prev, cur unpackBlock, flowing bool) bool {
+	if !isPlainParagraph(cur) || !cur.noIndent || !isPlainParagraph(prev) {
+		return false
+	}
+	return prev.indent > 0 || (cur.topMargin >= 0.9 && (flowing || (prev.noIndent && prev.topMargin == cur.topMargin)))
+}
+
 // insertIndentSceneBreaks inserts a scene break before an explicitly unindented plain paragraph
-// that follows an indented plain paragraph or has >= 0.9em top margin after a plain paragraph
-// inside sections of predominantly indented prose.
+// that follows an indented plain paragraph or starts a new spaced scene in indented prose.
 func insertIndentSceneBreaks(ubs []unpackBlock, indentedBook bool) []unpackBlock {
 	if !indentedBook || !slices.ContainsFunc(ubs, func(ub unpackBlock) bool {
-		return ub.block.Kind == markdown.KindParagraph && ub.block.Wrap == "" && ub.indent > 0
+		return isPlainParagraph(ub) && ub.indent > 0
 	}) {
 		return ubs
 	}
 	out := make([]unpackBlock, 0, len(ubs))
+	flowing := false
 	for i, ub := range ubs {
-		if i > 0 && ub.block.Kind == markdown.KindParagraph && ub.block.Wrap == "" && ub.noIndent &&
-			ubs[i-1].block.Kind == markdown.KindParagraph && ubs[i-1].block.Wrap == "" &&
-			(ubs[i-1].indent > 0 || ub.topMargin >= 0.9) {
+		if i > 0 && startsScene(ubs[i-1], ub, flowing) {
 			out = append(out, unpackBlock{block: markdown.Block{Kind: markdown.KindBreak}})
+		}
+		if ub.block.Kind == markdown.KindHeading {
+			flowing = false
+		} else if isPlainParagraph(ub) && ub.indent > 0 {
+			flowing = true
 		}
 		out = append(out, ub)
 	}
