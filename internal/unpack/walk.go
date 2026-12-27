@@ -171,6 +171,15 @@ func resolveWrap(ctx walkContext, rtl bool) string {
 	return wrap
 }
 
+// inlineContext clears inherited block italic on epigraphs so CSS defaults do not wrap
+// plain epigraph text in _..._, while preserving explicit inline <em>/<i> children.
+func (w *walker) inlineContext(ctx walkContext) walkContext {
+	if resolveWrap(ctx, w.unpacker.rtl) == markdown.WrapEpigraph {
+		ctx.style.italic = false
+	}
+	return ctx
+}
+
 // paragraph finalizes collected inline runs into an unpackBlock (image, break, or text block).
 func (w *walker) paragraph(runs []markdown.Run, ctx walkContext, kind markdown.BlockKind) {
 	runs = markdown.Normalize(runs)
@@ -208,14 +217,6 @@ func (w *walker) paragraph(runs []markdown.Run, ctx walkContext, kind markdown.B
 	}
 
 	wrap := resolveWrap(ctx, w.unpacker.rtl)
-	if wrap == markdown.WrapEpigraph && ctx.style.italic {
-		for i := range runs {
-			if runs[i].Kind == markdown.RunText || runs[i].Kind == markdown.RunLink {
-				runs[i].Style &^= markdown.StyleItalic
-			}
-		}
-		runs = markdown.Normalize(runs)
-	}
 
 	var listStart, listDepth int
 	if kind == markdown.KindListItem {
@@ -526,6 +527,7 @@ func (w *walker) block(node *html.Node, ctx walkContext) {
 	blocksBefore := len(w.blocks)
 	var runs []markdown.Run
 	sawChildBlock, sawLineBreak := false, false
+	inlineCtx := w.inlineContext(ctx)
 
 	for c := node.FirstChild; c != nil; c = c.NextSibling {
 		if c == w.skipNode {
@@ -541,7 +543,7 @@ func (w *walker) block(node *html.Node, ctx walkContext) {
 		if c.Type == html.ElementNode && c.Data == "br" {
 			sawLineBreak = true
 		}
-		w.inline(c, ctx, false, false, &runs)
+		w.inline(c, inlineCtx, false, false, &runs)
 	}
 	w.paragraph(runs, ctx, markdown.KindParagraph)
 
@@ -647,12 +649,13 @@ func (w *walker) walkListItem(node *html.Node, ctx walkContext) {
 		}
 	}
 
+	inlineCtx := w.inlineContext(ctx)
 	for c := node.FirstChild; c != nil; c = c.NextSibling {
 		if c == w.skipNode {
 			continue
 		}
 		if !isBlock(c) {
-			w.inline(c, ctx, false, false, &inlineBuf)
+			w.inline(c, inlineCtx, false, false, &inlineBuf)
 			continue
 		}
 		flushInline()
@@ -787,7 +790,7 @@ func (w *walker) walkTable(tableNode *html.Node, ctx walkContext) {
 			capCtx.style = st
 			pushed := w.pushAncestor(c.Data, id, classes)
 			var capRuns []markdown.Run
-			w.collectCellRuns(c, capCtx, false, false, &capRuns)
+			w.collectCellRuns(c, w.inlineContext(capCtx), false, false, &capRuns)
 			if pushed {
 				w.ancestors = w.ancestors[:len(w.ancestors)-1]
 			}

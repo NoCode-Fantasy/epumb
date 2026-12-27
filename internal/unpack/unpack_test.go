@@ -463,3 +463,16 @@ func TestUnpackCaptionLinksStartListNestedListStrikeAndMathML(t *testing.T) {
 		}
 	}
 }
+
+func TestUnpackEpigraphPreservesInlineItalics(t *testing.T) {
+	got, _ := unpackBody(t, `<style>.epigraph { font-style: italic } .ep { margin: 1em 2em; font-style: italic }</style>
+<h2>One</h2>
+<div class="epigraph"><p>Plain epigraph.</p><p>Rowell’s <em>The Piebald Conspiracy</em></p><p><em>Whole italic.</em></p></div>
+<div class="ep"><p>Inset with <em>emphasis</em>.</p></div>
+<p>Body.</p>`, nil)
+
+	want := "::: epigraph\n\nPlain epigraph.\n\nRowell’s _The Piebald Conspiracy_\n\n_Whole italic._\n\nInset with _emphasis_.\n\n:::"
+	if !strings.Contains(got, want) {
+		t.Errorf("expected %q in:\n%s", want, got)
+	}
+}
