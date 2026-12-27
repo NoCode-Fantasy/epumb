@@ -293,7 +293,6 @@ type Book struct {
 	Scrambled  map[string]bool   // obfuscated fonts listed in encryption.xml
 	TOC        map[string]string // zip file path -> first TOC label
 	TOCParts   map[string]bool   // zip file path -> true when TOC entry wraps child files
-	TOCMulti   map[string]bool   // zip file path -> true when multiple TOC entries target this file
 	closer     io.Closer
 }
 
@@ -394,7 +393,6 @@ func newBook(zipReader *zip.Reader, closer io.Closer) (*Book, error) {
 		Meta:       map[string][]string{},
 		TOC:        map[string]string{},
 		TOCParts:   map[string]bool{},
-		TOCMulti:   map[string]bool{},
 		Scrambled:  map[string]bool{},
 		closer:     closer,
 	}
@@ -621,7 +619,6 @@ func (b *Book) readNav(navPath string) {
 		return
 	}
 
-	seen := map[string]bool{}
 	var walkLinks func(*html.Node, string)
 	walkLinks = func(n *html.Node, parentFile string) {
 		curParent := parentFile
@@ -640,14 +637,8 @@ func (b *Book) readNav(navPath string) {
 			href := navHref(n)
 			if href != "" && !strings.HasPrefix(href, "#") && !strings.Contains(href, "://") {
 				targetFile, _ := Resolve(navPath, href)
-				if label := nodePlainText(n); label != "" && targetFile != "" {
-					if seen[targetFile] {
-						b.TOCMulti[targetFile] = true
-					}
-					seen[targetFile] = true
-					if b.TOC[targetFile] == "" {
-						b.TOC[targetFile] = label
-					}
+				if label := nodePlainText(n); label != "" && b.TOC[targetFile] == "" {
+					b.TOC[targetFile] = label
 				}
 				if parentFile != "" && targetFile != "" && targetFile != parentFile {
 					b.TOCParts[parentFile] = true
@@ -707,19 +698,12 @@ func (b *Book) readNCX(ncxPath string) {
 		return
 	}
 
-	seen := map[string]bool{}
 	var walkNav func([]navPoint, string)
 	walkNav = func(points []navPoint, parentFile string) {
 		for _, point := range points {
 			targetFile, _ := Resolve(ncxPath, point.Src.Src)
-			if label := strings.TrimSpace(point.Label); label != "" && targetFile != "" {
-				if seen[targetFile] {
-					b.TOCMulti[targetFile] = true
-				}
-				seen[targetFile] = true
-				if b.TOC[targetFile] == "" {
-					b.TOC[targetFile] = label
-				}
+			if label := strings.TrimSpace(point.Label); label != "" && b.TOC[targetFile] == "" {
+				b.TOC[targetFile] = label
 			}
 			if parentFile != "" && targetFile != "" && targetFile != parentFile {
 				b.TOCParts[parentFile] = true

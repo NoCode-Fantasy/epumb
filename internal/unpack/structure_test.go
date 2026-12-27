@@ -265,12 +265,11 @@ func TestInChapterNumberedHeadingsAndSplitPartTitles(t *testing.T) {
   <navPoint id="n1"><navLabel><text>I. Kitap: Hırs</text></navLabel><content src="part.xhtml"/>
     <navPoint id="n2"><navLabel><text>Giriş: Çok Fazla Çalan Çocuk</text></navLabel><content src="ch1.xhtml"/></navPoint>
   </navPoint>
-  <navPoint id="n3"><navLabel><text>Omni 1</text></navLabel><content src="omni.xhtml#a"/></navPoint>
-  <navPoint id="n4"><navLabel><text>Omni 2</text></navLabel><content src="omni.xhtml#b"/></navPoint>
+  <navPoint id="n3"><navLabel><text>Omni 1</text></navLabel><content src="omni.xhtml"/></navPoint>
 </navMap></ncx>`,
 		"part.xhtml": `<html><body><h1>I. KİTAP</h1><h1>HIRS</h1><div class="epigraph"><p>Epigraph.</p></div></body></html>`,
 		"ch1.xhtml":  `<html><body><h1>GİRİŞ</h1><h1>ÇOK FAZLA ÇALAN ÇOCUK</h1><h1>1</h1><p>First.</p><h1>2</h1><p>Second.</p></body></html>`,
-		"omni.xhtml": `<html><body><h1 id="a">Omni 1</h1><p>One.</p><h1 id="b">Omni 2</h1><p>Two.</p></body></html>`,
+		"omni.xhtml": `<html><body><h2>Omni 1</h2><p>One.</p><h2>Omni 2</h2><p>Two.</p></body></html>`,
 	})
 	if _, err := Unpack(inPath, outDir, Options{}); err != nil {
 		t.Fatal(err)
@@ -293,7 +292,8 @@ func TestInChapterNumberedHeadingsAndSplitPartTitles(t *testing.T) {
 func TestCSSIndentSceneBreaks(t *testing.T) {
 	got, _ := unpackBody(t, `<style>
 .ind { text-indent: 1em; margin: 0 }
-.noind { text-indent: 0; margin-top: 1em }
+.noind { text-indent: 0; margin: 0 }
+.spb { text-indent: 0; margin-top: 1.5em }
 .sub { text-indent: 0; margin-left: 1em }
 </style>
 <h2>Chapter</h2>
@@ -302,6 +302,8 @@ func TestCSSIndentSceneBreaks(t *testing.T) {
 <p class="ind">Second indented.</p>
 <p class="noind">New scene after indented.</p>
 <p class="noind">Second unindented (no break).</p>
+<p class="spb">Consecutive spb break.</p>
+<p class="spb">Another consecutive spb break.</p>
 <p class="ind">Third indented.</p>
 <p class="sub">Left-margined sub-item (no break).</p>
 <p class="ind">Fourth indented.</p>
@@ -310,13 +312,19 @@ func TestCSSIndentSceneBreaks(t *testing.T) {
 <p class="ind">Fifth indented.</p>
 <p class="ind">Sixth indented.</p>
 <p class="ind">Seventh indented.</p>
+<p class="ind">Eighth indented.</p>
+<p class="ind">Ninth indented.</p>
 <p class="unknown">Unstyled class (no break).</p>`, nil)
 
-	if count := strings.Count(got, "\n* * *\n"); count != 1 {
-		t.Errorf("expected 1 CSS scene break, got %d:\n%s", count, got)
+	if count := strings.Count(got, "\n* * *\n"); count != 3 {
+		t.Errorf("expected 3 CSS scene breaks, got %d:\n%s", count, got)
 	}
-	if !strings.Contains(got, "Second indented.\n\n* * *\n\nNew scene after indented.") {
-		t.Errorf("scene break placed in wrong position:\n%s", got)
+	for _, want := range []string{
+		"Second indented.\n\n* * *\n\nNew scene after indented.\n\nSecond unindented (no break).\n\n* * *\n\nConsecutive spb break.\n\n* * *\n\nAnother consecutive spb break.",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in:\n%s", want, got)
+		}
 	}
 
 	// Predominantly unindented section with an indented poem must not insert breaks.

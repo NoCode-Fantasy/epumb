@@ -31,11 +31,12 @@ var (
 
 // unpackBlock pairs a markdown.Block with unpack-only metadata so markdown.Block stays free of magic values.
 type unpackBlock struct {
-	block    markdown.Block
-	fontSize float64
-	indent   float64
-	noIndent bool
-	isPart   bool
+	block     markdown.Block
+	fontSize  float64
+	indent    float64
+	topMargin float64
+	noIndent  bool
+	isPart    bool
 }
 
 func attr(node *html.Node, key string) string {
@@ -234,9 +235,10 @@ func (w *walker) paragraph(runs []markdown.Run, ctx walkContext, kind markdown.B
 			Wrap:      wrap,
 			Runs:      runs,
 		},
-		fontSize: ctx.style.size,
-		indent:   ctx.style.indent,
-		noIndent: ctx.style.noIndent,
+		fontSize:  ctx.style.size,
+		indent:    ctx.style.indent,
+		topMargin: ctx.style.topMargin,
+		noIndent:  ctx.style.noIndent,
 	})
 }
 

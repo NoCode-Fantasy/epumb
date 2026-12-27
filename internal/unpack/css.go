@@ -423,7 +423,7 @@ func matchesChain(parts []selPart, ancestors []ancestor, tag, id string, classes
 type style struct {
 	italic, bold, underline, strike, code bool
 	align                                 string
-	size, indent                          float64
+	size, indent, topMargin               float64
 	float, inset, hidden, noIndent        bool // non-inherited element properties
 }
 
@@ -458,6 +458,16 @@ func parseLength(val string) float64 {
 	return 0
 }
 
+func topMargin(merged declarations) float64 {
+	top := merged["margin-top"]
+	if top == "" {
+		if f := strings.Fields(merged["margin"]); len(f) > 0 {
+			top = f[0]
+		}
+	}
+	return parseLength(top)
+}
+
 func horizontalMargins(merged declarations) (float64, float64) {
 	left, right := merged["margin-left"], merged["margin-right"]
 	if f := strings.Fields(merged["margin"]); len(f) > 0 {
@@ -490,7 +500,7 @@ func (s *sheet) compute(parent style, tag string, classes []string, inlineCSS st
 // simple, compound, ID, and descendant/child stylesheet rules, and inline style attributes.
 func (s *sheet) computeWithAncestors(parent style, ancestors []ancestor, tag, id string, classes []string, inlineCSS string) style {
 	st := parent
-	st.float, st.inset, st.hidden, st.noIndent = false, false, false, false
+	st.float, st.inset, st.hidden, st.noIndent, st.topMargin = false, false, false, false, 0
 
 	switch tag {
 	case "i", "em", "cite", "dfn":
@@ -583,6 +593,7 @@ func (s *sheet) computeWithAncestors(parent style, ancestors []ancestor, tag, id
 		left, _ := horizontalMargins(merged)
 		st.noIndent = st.indent == 0 && left == 0
 	}
+	st.topMargin = topMargin(merged)
 
 	st.float = merged["float"] == "left" || merged["float"] == "right"
 	st.hidden = merged["display"] == "none"
