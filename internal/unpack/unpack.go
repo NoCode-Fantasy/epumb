@@ -8,11 +8,11 @@ import (
 	"epumb/internal/epub"
 	"epumb/internal/markdown"
 	"fmt"
+	_ "golang.org/x/image/tiff"
 	"image"
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
-	_ "golang.org/x/image/tiff"
 	"io"
 	"os"
 	"path"
@@ -123,20 +123,20 @@ type footnoteItem struct {
 }
 
 type unpacker struct {
-	book       *epub.Book
-	opt        Options
-	rtl        bool
-	sheets     map[string]*sheet // per-spine-file CSS rules
+	book            *epub.Book
+	opt             Options
+	rtl             bool
+	sheets          map[string]*sheet // per-spine-file CSS rules
 	outDir          string
 	images          map[string]string // archive zip path -> images/name
 	convertedImages map[string][]byte // archive zip path -> PNG bytes converted from TIFF
 	usedNames       map[string]bool
-	unknown    map[string]*classStat
-	warn       []string
-	warned     map[string]bool
-	noteRefs   map[*html.Node]string // <a> element -> footnote ID
-	noteBodies map[*html.Node]bool   // target footnote blocks (skipped in main body flow)
-	noteList   []footnoteItem
+	unknown         map[string]*classStat
+	warn            []string
+	warned          map[string]bool
+	noteRefs        map[*html.Node]string // <a> element -> footnote ID
+	noteBodies      map[*html.Node]bool   // target footnote blocks (skipped in main body flow)
+	noteList        []footnoteItem
 }
 
 func (u *unpacker) warnOnce(key, msg string) {
@@ -193,17 +193,17 @@ func refuseOverwrite(mdPath string) error {
 
 func newUnpacker(book *epub.Book, opt Options, outDir string) *unpacker {
 	return &unpacker{
-		book:       book,
-		opt:        opt,
-		rtl:        epub.IsRTL(book.MetaValue("direction"), book.MetaValue("language")),
-		outDir:     outDir,
+		book:            book,
+		opt:             opt,
+		rtl:             epub.IsRTL(book.MetaValue("direction"), book.MetaValue("language")),
+		outDir:          outDir,
 		sheets:          map[string]*sheet{},
 		images:          map[string]string{},
 		convertedImages: map[string][]byte{},
 		usedNames:       map[string]bool{},
-		unknown:    map[string]*classStat{},
-		noteRefs:   map[*html.Node]string{},
-		noteBodies: map[*html.Node]bool{},
+		unknown:         map[string]*classStat{},
+		noteRefs:        map[*html.Node]string{},
+		noteBodies:      map[*html.Node]bool{},
 	}
 }
 

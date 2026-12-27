@@ -22,8 +22,6 @@ internal/pack ──►
 book.clean.epub (EPUB 3 + NCX)
 ```
 
----
-
 ## Build & Test
 
 Requires **Go 1.26+**.
@@ -48,8 +46,6 @@ task test                   # go test -race -cover ./...
 task fuzz                   # all fuzz targets (override with FUZZTIME=30s)
 task release VERSION=0.2.2  # build zipped release binaries in dist/
 ```
-
----
 
 ## CLI Usage
 
@@ -81,9 +77,7 @@ Flags may appear before or after positional arguments (`parseArgs` continues par
 Environment:
 - `SOURCE_DATE_EPOCH`: Unix timestamp written to `dcterms:modified` for byte-for-byte reproducible EPUB output.
 
----
-
-## `book.md` Format
+## Unpacked Markdown Format
 
 | Syntax | Meaning |
 |---|---|
@@ -106,8 +100,6 @@ Environment:
 | `- item` / `* item` / `+ item` / `1. item` / `1) item` | Unordered (`<ul>`) / ordered (`<ol>`, including `start="N"`) and nested lists |
 | `\| a \| b \|` | Table row (`\| --- \|` marks header row; supports escaped `\|` and pipes inside `` `code` ``; `<caption>` extracted as paragraph) |
 
----
-
 ## Output EPUB 3 Layout
 
 ```text
@@ -123,8 +115,6 @@ OEBPS/styles/style.css    # optional @font-face rules + minimal base CSS
 OEBPS/images/
 OEBPS/fonts/              # only if fonts/ exists and contains valid body fonts
 ```
-
----
 
 ## Codebase Map
 
@@ -158,8 +148,6 @@ internal/pack/
   jpeg.go                    Optional lossy JPEG recompression with ICC preservation & EXIF orientation guard
 ```
 
----
-
 ## Key Design Decisions & Invariants
 
 - **Data safety first:** `unpack` refuses to overwrite an existing `book.md`, extracts only images reachable from kept prose/footnotes, and writes `book.md` last via `.tmp` + rename. `pack` creates missing output parent dirs, writes to a temp file in the destination dir, and atomically renames on success.
@@ -170,8 +158,6 @@ internal/pack/
 - **Safe JPEG optimization:** `-jpeg-quality` preserves APP2 `ICC_PROFILE` segments, skips CMYK, >50 MP, and EXIF-rotated (both `II` and `MM` byte orders) images, and keeps the original unless output shrinks by >= 10%.
 - **Resource caps:** `MaxFileSize = 64 MiB`, `MaxTotalSize = 1 GiB`, `MaxEntries = 20000`, `maxSpineBytes = 256 MiB`, checked before decompression/parsing.
 - **Fast hot paths:** `Normalize` (`collapseSpaces`) and `EscapeText` avoid allocations on clean strings; `walker.ancestors` uses a push/pop stack only when descendant CSS rules exist; `bestCompressMethod` probes with `flate.BestSpeed` before `BestCompression`.
-
----
 
 ## Supported vs. Out of Scope
 
