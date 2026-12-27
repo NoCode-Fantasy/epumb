@@ -258,6 +258,57 @@ func readLimited(fsys fs.FS, name string, limit int64) ([]byte, error) {
 // Pack Pipeline
 // ============================================================================
 
+type bookInfo struct {
+	meta    markdown.Meta
+	title   string
+	lang    string
+	dir     string
+	id      string
+	cover   string
+	fonts   []string
+	fontCSS string
+}
+
+func readBookMD(inputFS fs.FS, inputPath string) (markdown.Doc, error) {
+	mdBytes, err := readInputFile(inputFS, "book.md")
+	if errors.Is(err, fs.ErrNotExist) {
+		return markdown.Doc{}, fmt.Errorf("book.md not found in %s: %w", inputPath, err)
+	}
+	if err != nil {
+		return markdown.Doc{}, fmt.Errorf("could not read book.md in %s: %w", inputPath, err)
+	}
+	return markdown.ParseMD(string(mdBytes)), nil
+}
+
+func newBookInfo(meta markdown.Meta, version string) (bookInfo, error) {
+	if version != "" {
+		meta.Set("epumb_version", version)
+	}
+
+	title := meta.Get("title")
+	if title == "" {
+		return bookInfo{}, fmt.Errorf("missing title in book.md frontmatter")
+	}
+
+	lang := meta.Get("language")
+	if lang == "" {
+		lang = "und"
+	}
+
+	bookID := meta.Get("identifier")
+	if bookID == "" {
+		bookID = fmt.Sprintf("urn:sha1:%x", sha1.Sum([]byte(title+strings.Join(meta.Values("author"), ", "))))
+	}
+
+	return bookInfo{
+		meta:  meta,
+		title: title,
+		lang:  lang,
+		dir:   resolveDirection(meta),
+		id:    bookID,
+	}, nil
+}
+
 // Pack compiles a directory or .zip archive containing book.md into an EPUB 3 file.
 func Pack(inputPath, outputPath string, opt Options) (*Report, error) {
 	if !strings.EqualFold(filepath.Ext(outputPath), ".epub") {
@@ -270,45 +321,25 @@ func Pack(inputPath, outputPath string, opt Options) (*Report, error) {
 	}
 	defer closer.Close()
 
-	mdBytes, err := readInputFile(inputFS, "book.md")
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("book.md not found in %s: %w", inputPath, err)
-	}
+	doc, err := readBookMD(inputFS, inputPath)
 	if err != nil {
-		return nil, fmt.Errorf("could not read book.md in %s: %w", inputPath, err)
+		return nil, err
 	}
 
-	p := newPacker(markdown.ParseMD(string(mdBytes)))
+	p := newPacker(doc)
 	for _, w := range p.doc.Warn {
 		if strings.Contains(w, "unclosed <!-- comment") {
 			return nil, fmt.Errorf("book.md: %s", w)
 		}
 	}
-	meta := p.doc.Meta
-	if opt.Version != "" {
-		meta.Set("epumb_version", opt.Version)
-	}
 
-	title := meta.Get("title")
-	if title == "" {
-		return nil, fmt.Errorf("missing title in book.md frontmatter")
+	b, err := newBookInfo(p.doc.Meta, opt.Version)
+	if err != nil {
+		return nil, err
 	}
-
-	lang := meta.Get("language")
-	if lang == "" {
-		lang = "und"
-	}
-	dir := resolveDirection(meta)
-
-	bookID := meta.Get("identifier")
-	if bookID == "" {
-		bookID = fmt.Sprintf("urn:sha1:%x", sha1.Sum([]byte(title+strings.Join(meta.Values("author"), ", "))))
-	}
-
-	coverOutName := ""
-	if coverSrc := meta.Get("cover"); coverSrc != "" {
+	if coverSrc := b.meta.Get("cover"); coverSrc != "" {
 		// Register cover first so it owns "images/cover.*" if filenames collide.
-		coverOutName = p.registerImage(coverSrc)
+		b.cover = p.registerImage(coverSrc)
 	}
 
 	chapters := p.chapters()
@@ -320,80 +351,93 @@ func Pack(inputPath, outputPath string, opt Options) (*Report, error) {
 	if err != nil {
 		return nil, err
 	}
-	fontStyleCSS, fontFiles := p.fontCSS(fontFiles)
+	b.fontCSS, b.fonts = p.fontCSS(fontFiles)
 
-	if err := os.MkdirAll(filepath.Dir(outputPath), 0o755); err != nil {
-		return nil, err
-	}
-
-	// Create temporary output file; defers run LIFO so tmpFile closes before removal on error.
-	tmpFile, err := os.CreateTemp(filepath.Dir(outputPath), ".epumb-*")
-	if err != nil {
-		return nil, err
-	}
-	defer os.Remove(tmpFile.Name())
-	defer tmpFile.Close()
-
-	writer := newEPUBWriter(tmpFile)
-	writer.writeText("META-INF/container.xml", `<?xml version="1.0"?>
-<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`)
-	writer.writeText("OEBPS/styles/style.css", fontStyleCSS+baseCSS)
-
-	opf := &opfBuilder{writer: writer, lang: lang, dir: dir}
-	opf.addManifestItem("css", "styles/style.css", "text/css", "")
-
-	coverImgID, shrunkCount, err := p.packImages(inputFS, opf, opt, coverOutName)
-	if err != nil {
-		return nil, err
-	}
-	if err := packFonts(inputFS, opf, fontFiles); err != nil {
-		return nil, err
-	}
-
-	firstPageHref := chapters[0].file
-	hasCover := coverOutName != ""
-	if hasCover {
-		firstPageHref = "cover.xhtml"
-		coverBody := fmt.Sprintf("<div class=\"cover\"><img src=\"../%s\" alt=\"%s\"/></div>\n",
-			escapeXML(coverOutName), escapeXML(title))
-		opf.addXHTMLToSpine("cover", firstPageHref, coverBody, title, "")
-	}
-
-	tocEntries := buildTOCEntries(title, firstPageHref, chapters)
-	labels := labelsForLang(lang)
-
-	opf.addXHTMLToSpine("nav", "toc.xhtml", renderNavXHTML(labels, tocEntries, hasCover, chapters[0].file), labels.toc, "nav")
-
-	writer.writeText("OEBPS/toc.ncx", renderNCX(bookID, title, tocEntries))
-	opf.addManifestItem("ncx", "toc.ncx", "application/x-dtbncx+xml", "")
-
-	for idx, ch := range chapters {
-		pageTitle := ch.title
-		if pageTitle == "" {
-			pageTitle = title
-		}
-		opf.addXHTMLToSpine(fmt.Sprintf("c%d", idx), ch.file, ch.body.String(), pageTitle, "")
-	}
-
-	writer.writeText("OEBPS/content.opf", opf.renderOPF(bookID, title, meta, coverImgID))
-
-	sizeBytes, err := finalizeArchive(writer, tmpFile, outputPath)
+	sizeBytes, shrunkCount, err := p.writeArchive(outputPath, inputFS, opt, b, chapters)
 	if err != nil {
 		return nil, err
 	}
 
 	return &Report{
 		Version:            opt.Version,
-		SourceSHA256:       meta.Get("epumb_source_sha256"),
+		SourceSHA256:       b.meta.Get("epumb_source_sha256"),
 		OutputPath:         outputPath,
 		SizeBytes:          sizeBytes,
 		Chapters:           len(chapters),
 		Images:             len(p.images),
-		Fonts:              len(fontFiles),
+		Fonts:              len(b.fonts),
 		JPEGQuality:        opt.JPEGQuality,
 		RecompressedImages: shrunkCount,
 		Warnings:           p.doc.Warn,
 	}, nil
+}
+
+func (p *packer) writeArchive(outputPath string, inputFS fs.FS, opt Options, b bookInfo, chapters []*chapter) (size int64, recompressed int, err error) {
+	if err := os.MkdirAll(filepath.Dir(outputPath), 0o755); err != nil {
+		return 0, 0, err
+	}
+
+	// Create temporary output file; defers run LIFO so tmpFile closes before removal on error.
+	tmpFile, err := os.CreateTemp(filepath.Dir(outputPath), ".epumb-*")
+	if err != nil {
+		return 0, 0, err
+	}
+	defer os.Remove(tmpFile.Name())
+	defer tmpFile.Close()
+
+	writer := newEPUBWriter(tmpFile)
+	recompressed, err = p.writeContent(writer, inputFS, opt, b, chapters)
+	if err != nil {
+		return 0, 0, err
+	}
+
+	size, err = finalizeArchive(writer, tmpFile, outputPath)
+	return size, recompressed, err
+}
+
+func (p *packer) writeContent(writer *epubWriter, inputFS fs.FS, opt Options, b bookInfo, chapters []*chapter) (recompressed int, err error) {
+	writer.writeText("META-INF/container.xml", `<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`)
+	writer.writeText("OEBPS/styles/style.css", b.fontCSS+baseCSS)
+
+	opf := &opfBuilder{writer: writer, lang: b.lang, dir: b.dir}
+	opf.addManifestItem("css", "styles/style.css", "text/css", "")
+
+	coverImgID, shrunkCount, err := p.packImages(inputFS, opf, opt, b.cover)
+	if err != nil {
+		return 0, err
+	}
+	if err := packFonts(inputFS, opf, b.fonts); err != nil {
+		return 0, err
+	}
+
+	firstPageHref := chapters[0].file
+	hasCover := b.cover != ""
+	if hasCover {
+		firstPageHref = "cover.xhtml"
+		coverBody := fmt.Sprintf("<div class=\"cover\"><img src=\"../%s\" alt=\"%s\"/></div>\n",
+			escapeXML(b.cover), escapeXML(b.title))
+		opf.addXHTMLToSpine("cover", firstPageHref, coverBody, b.title, "")
+	}
+
+	tocEntries := buildTOCEntries(b.title, firstPageHref, chapters)
+	labels := labelsForLang(b.lang)
+
+	opf.addXHTMLToSpine("nav", "toc.xhtml", renderNavXHTML(labels, tocEntries, hasCover, chapters[0].file), labels.toc, "nav")
+
+	writer.writeText("OEBPS/toc.ncx", renderNCX(b.id, b.title, tocEntries))
+	opf.addManifestItem("ncx", "toc.ncx", "application/x-dtbncx+xml", "")
+
+	for idx, ch := range chapters {
+		pageTitle := ch.title
+		if pageTitle == "" {
+			pageTitle = b.title
+		}
+		opf.addXHTMLToSpine(fmt.Sprintf("c%d", idx), ch.file, ch.body.String(), pageTitle, "")
+	}
+
+	writer.writeText("OEBPS/content.opf", opf.renderOPF(b.id, b.title, b.meta, coverImgID))
+	return shrunkCount, nil
 }
 
 // ============================================================================
