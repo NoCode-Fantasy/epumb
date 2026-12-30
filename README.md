@@ -6,20 +6,20 @@ Single-binary Go CLI with two external dependencies (`golang.org/x/net/html`, `g
 
 ```text
 UNPACK:
-book.epub ──► 
-internal/epub ──► 
-internal/unpack ──► 
-workdir/
-├── book.md
-├── images/
-├── fonts/       (optional: -fonts)
-└── removed.md   (filtered boilerplate)
+  book.epub ──►
+  internal/epub ──►
+  internal/unpack ──►
+  workdir/
+  ├── book.md
+  ├── images/
+  ├── fonts/       (optional: -fonts)
+  └── removed.md   (filtered boilerplate)
 
 PACK:
-workdir/ (or .zip) ──► 
-internal/markdown ──► 
-internal/pack ──► 
-book.clean.epub (EPUB 3 + NCX)
+  workdir/ (or .zip) ──►
+  internal/markdown ──►
+  internal/pack ──►
+  book.clean.epub (EPUB 3 + NCX)
 ```
 
 ## Build & Test
